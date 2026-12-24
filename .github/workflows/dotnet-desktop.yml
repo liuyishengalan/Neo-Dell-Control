@@ -1,0 +1,52 @@
+name: Dell Control for Windows
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      run_ui_tests:
+        description: Run the full WPF and simulated fan test suite
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Build x64 desktop app and Dell Support helper
+        run: ./src/build.ps1
+
+      - name: Compile test executable
+        if: ${{ !inputs.run_ui_tests }}
+        run: ./src/build.ps1 -Check
+
+      - name: Run desktop and simulated fan tests
+        if: ${{ inputs.run_ui_tests }}
+        run: ./src/test.ps1
+
+      - name: Package and verify portable ZIP
+        run: |
+          ./src/package.ps1
+          Copy-Item -LiteralPath ../Dell-Control-Windows-x64.zip -Destination .
+
+      - name: Upload portable ZIP
+        uses: actions/upload-artifact@v7
+        with:
+          path: Dell-Control-Windows-x64.zip
+          archive: false
+          if-no-files-found: error
