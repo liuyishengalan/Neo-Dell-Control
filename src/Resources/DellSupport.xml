@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <text id="DateFormat">yyyy年M月d日</text>
+  <text id="Tag">(?i)(?:service\s*tag|服务编号|服务标签|服務標籤)\s*[:：]?\s*([A-Z0-9]{7})\b</text>
+  <text id="Date">(\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{4}年\d{1,2}月\d{1,2}日|\d{1,2} [a-z]{3,9} \d{4}|[a-z]{3,9} \d{1,2}, \d{4})</text>
+  <text id="Expiry">(?i)(?:expires?(?: on)?|expired(?: on)?|expiration date|expiry date|end date|until|过期时间|到期时间|过期日期|有效期至|保修到期日|到期日期|结束日期|截止日期)\s*[:：]?\s*</text>
+  <text id="Scope">(?i)warranty|support services|service plan|保修|支持服务|dell care|prosupport|premium support</text>
+  <text id="Start">(?i)(?:start date|starts on|开始日期|起始日期)\s*[:：]?\s*</text>
+  <text id="DetailsButton">^(view warranty details|view support services details|查看保修详情|查看保修详细信息|查看支持服务详情)$</text>
+</resources>

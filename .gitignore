@@ -1,0 +1,10 @@
+# Local builds, simulations and package backups
+/checks/
+/Dell Control.exe
+/Support/DellSupportView.exe
+
+# Local documentation
+/Guide.zh-CN.md
+
+# WebView2 fallback profile
+/Support/LocalData/
