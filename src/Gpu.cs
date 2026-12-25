@@ -7,8 +7,10 @@ using System.Management;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
+#if !QT_BRIDGE
 using System.Windows;
 
+#endif
 namespace DellControl {
 sealed class GpuReading {
     public double Watts=double.NaN, Temperature=double.NaN;
@@ -243,6 +245,7 @@ sealed class GpuMonitor : IDisposable {
     }
 }
 
+#if !QT_BRIDGE
 partial class PanelWindow {
     GpuMonitor gpu=new GpuMonitor();
     string gpuStatus="Sampling";
@@ -272,4 +275,5 @@ partial class PanelWindow {
         finally{busyGpu=false;if(ending)gpu.Dispose();else Refresh();}
     }
 }
+#endif
 }

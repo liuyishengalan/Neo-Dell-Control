@@ -193,6 +193,8 @@ Adapter ID   </text>
   <text id="Continuous">Continuous</text>
   <text id="Start">Start</text>
   <text id="BiosAuto">BIOS auto</text>
+  <text id="MaxRpmThirtySeconds">Max RPM · 30 s</text>
+  <text id="MaxRpmUnavailable">All fans must support RPM targets.</text>
   <text id="MaxLevelThirtySeconds">Max level · 30 s</text>
   <text id="FullSpeedThirtySeconds">Full speed · 30 s</text>
   <text id="Apply">Apply</text>
@@ -261,6 +263,13 @@ Adapter ID   </text>
   <text id="StartDateFormat">Start date   YYYY-MM-DD</text>
   <text id="EndDateFormat">End date   YYYY-MM-DD</text>
   <text id="LevelZeroHint">Level 0 uses firmware low speed. Set 0 RPM to request a stop.</text>
+  <text id="Animations">Animations</text>
+  <text id="LevelMode">Levels</text>
+  <text id="Custom">Custom</text>
+  <text id="Hold">Hold</text>
+  <text id="InitialLevel">Initial level</text>
+  <text id="Nominal">Rated {0} RPM</text>
+  <text id="ManualModeHint">Choose a firmware level or set a custom RPM for each fan. Hold keeps the starting level.</text>
   <text id="ManualHint">Choose a firmware level or set a target with the slider or input field.</text>
   <text id="LevelsOnlyHint">Levels only. Speeds are nominal firmware values.</text>
   <text id="InvalidRpm">Enter a whole number within the slider range.</text>
@@ -339,6 +348,7 @@ Exit anyway?</text>
   <text id="LevelInSentence"> level </text>
   <text id="MissingSignature">Dell DIAG signature not detected</text>
   <text id="InvalidSmmResponse">Invalid Dell SMM response</text>
+  <text id="LevelThreeRefused">The firmware did not accept level 3 for fan {0}. In Manual, select Custom and drag the slider to set the target RPM.</text>
   <text id="StageRejectedHint">Fan {0} level {1} rejected. Try dragging the slider to set the target RPM</text>
   <text id="StageRejected">Firmware rejected fan {0} level {1} (0x01A3, EAX 0x{2:X8})</text>
   <text id="TakeoverFailed">Could not take fan control</text>

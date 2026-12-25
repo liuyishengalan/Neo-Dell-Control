@@ -1,0 +1,7 @@
+// Only the fan session API is delegated. Keep the system policy for all other requests.
+polkit.addRule(function(action, subject) {
+    if (action.id === "org.dellcontrol.fans" &&
+        subject.local && subject.active && subject.isInGroup("dell-control")) {
+        return polkit.Result.YES;
+    }
+});

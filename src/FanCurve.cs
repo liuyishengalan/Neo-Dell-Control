@@ -1,6 +1,7 @@
 using System;
 using System.Linq;
 using System.Globalization;
+#if !QT_BRIDGE
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -8,6 +9,7 @@ using System.Windows.Input;
 using System.Windows.Automation;
 using T=DellControl.Theme;
 
+#endif
 namespace DellControl {
 // RPM nodes are linear. A stage node holds the indicated nominal speed until
 // the next temperature, and is never converted to an experimental RPM write.
@@ -93,6 +95,7 @@ sealed class FanCurve {
     }
 }
 
+#if !QT_BRIDGE
 // A live tachometer marker is independent of the editable request line.
 sealed class CurvePlot:FrameworkElement {
     readonly Layout layout;
@@ -306,4 +309,5 @@ partial class PanelWindow {
         return editor;
     }
 }
+#endif
 }

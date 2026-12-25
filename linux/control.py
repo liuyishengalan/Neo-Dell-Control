@@ -1,0 +1,754 @@
+#!/usr/bin/python3 -I
+"""Dell Control for Linux. Monitoring never takes fan ownership."""
+import argparse
+import errno
+import fcntl
+import json
+import os
+import subprocess
+import signal
+import struct
+import sys
+import time
+from pathlib import Path
+
+SYS = Path("/sys")
+DEVICE = Path("/dev/dell-fan")
+STATE, SPEED, NOMINAL, TEMP, TAKE, LEVEL, RPM, BEAT, AUTO, WATTS = range(10)
+OPS = "state speed nominal temp take level rpm beat auto watts".split()
+
+
+def read(path):
+    try:
+        return path.read_text().strip()
+    except OSError:
+        return None
+
+
+def number(path):
+    value = read(path)
+    return int(value) if value and value.lstrip("-").isdigit() else None
+
+
+def battery(path):
+    result = dict(
+        status=read(path / "status"),
+        percent=number(path / "capacity"),
+        cycles=number(path / "cycle_count"),
+    )
+    for unit in ("energy", "charge"):
+        full, design = (
+            number(path / (unit + suffix)) for suffix in ("_full", "_full_design")
+        )
+        if full and design:
+            result["health_pct"] = min(100, round(100 * full / design, 1))
+            break
+    voltage = number(path / "voltage_now")
+    design_v = number(path / "voltage_min_design")
+    if voltage:
+        result["voltage_V"] = round(voltage / 1e6, 2)
+    for key in ("now", "full", "full_design"):
+        energy = number(path / ("energy_" + key))
+        charge = number(path / ("charge_" + key))
+        if energy is not None:
+            result[key + "_Wh"] = round(energy / 1e6, 2)
+        elif charge is not None and design_v:
+            result[key + "_Wh"] = round(charge * design_v / 1e12, 2)
+    power = number(path / "power_now")
+    if power is None:
+        voltage, current = number(path / "voltage_now"), number(path / "current_now")
+        if voltage is not None and current is not None:
+            power = voltage * current / 1e6
+    if power is not None:
+        result["power_W"] = round(abs(power) / 1e6, 2) * (
+            -1 if result["status"] == "Discharging" else 1
+        )
+    return result
+
+
+def power_readings():
+    # Integrate package energy over a short window only where permission allows.
+    result = {}
+    channels = {}
+    for path in (SYS / "class/powercap").glob("intel-rapl:[0-9]*"):
+        name = read(path / "name") or ""
+        energy = number(path / "energy_uj")
+        if energy is not None and name:
+            channels[path] = (name, energy)
+    if channels:
+        before = time.monotonic()
+        time.sleep(0.1)
+        for path, (name, start) in channels.items():
+            end = number(path / "energy_uj")
+            interval = time.monotonic() - before
+            if end is not None and end >= start and interval > 0:
+                result[name] = round(
+                    result.get(name, 0) + (end - start) / (1e6 * interval), 2
+                )
+    return result
+
+
+def machine():
+    cpu = next(
+        (
+            line.split(":", 1)[1].strip()
+            for line in (read(Path("/proc/cpuinfo")) or "").splitlines()
+            if line.startswith("model name")
+        ),
+        None,
+    )
+    ram = (read(Path("/proc/meminfo")) or "").split()
+    cards = []
+    for path in Path("/proc/driver/nvidia/gpus").glob("*/information"):
+        for line in (read(path) or "").splitlines():
+            if line.startswith("Model:"):
+                cards.append(line.split(":", 1)[1].strip())
+    if any(
+        read(path / "device/vendor") == "0x8086"
+        for path in (SYS / "class/drm").glob("card[0-9]*")
+    ):
+        cards.append("Intel Graphics")
+    return dict(
+        cpu=cpu,
+        memory_GiB=round(int(ram[1]) / 1048576, 1) if len(ram) > 1 else None,
+        graphics=cards,
+    )
+
+
+def monitor_sample(labels=None):
+    data = status(labels)
+    if "nvidia" in data["power_W"] and "nvidia" in data["temperatures_C"]:
+        return data
+    # Ask the driver only for an awake GPU. Never poll nvidia-smi inside fan control.
+    for card in Path("/proc/driver/nvidia/gpus").glob("*"):
+        if (
+            read(SYS / "bus/pci/devices" / card.name / "power/runtime_status")
+            != "active"
+        ):
+            continue
+        try:
+            result = subprocess.run(
+                [
+                    "/usr/bin/nvidia-smi",
+                    "-i",
+                    card.name,
+                    "--query-gpu=power.draw,temperature.gpu",
+                    "--format=csv,noheader,nounits",
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=1,
+            )
+            power, temp = map(float, result.stdout.strip().split(","))
+            if 0 <= power <= 1000:
+                data["power_W"]["nvidia"] = round(power, 2)
+            if 0 < temp <= 127:
+                data["temperatures_C"]["nvidia"] = round(temp)
+        except (ValueError, OSError, subprocess.SubprocessError):
+            continue
+        break
+    return data
+
+
+def status(labels=None):
+    if labels is None:
+        labels = {}
+    dmi = SYS / "class/dmi/id"
+    devices = {read(p / "name"): p for p in (SYS / "class/hwmon").glob("hwmon*")}
+    supply = SYS / "class/power_supply"
+    result = dict(
+        machine=machine(),
+        profiles=(read(SYS / "firmware/acpi/platform_profile_choices") or "").split(),
+        model=read(dmi / "product_name"),
+        bios=read(dmi / "bios_version"),
+        profile=read(SYS / "firmware/acpi/platform_profile"),
+        ac_online=number(supply / "AC/online"),
+        batteries={p.name: battery(p) for p in supply.glob("BAT*")},
+        module=DEVICE.exists(),
+        fans={},
+        temperatures_C={},
+        sensor_labels={},
+        power_W=power_readings(),
+    )
+    for kind in ("fan", "temp"):
+        for driver in ("dell_smm", "dell_ddv"):
+            path = devices.get(driver)
+            if not path:
+                continue
+            for p in sorted(path.glob(kind + "[0-9]*_input")):
+                name = p.name.split("_")[0]
+                # DDV may expose the same sensor through a second firmware call.
+                # Keep it as a fallback and only cache static names, never readings.
+                key = (driver, path, name)
+                if key not in labels:
+                    labels[key] = read(path / (name + "_label"))
+                label = labels[key]
+                if kind == "fan":
+                    fan = result["fans"].setdefault(name, {})
+                    if label and not fan.get("label"):
+                        fan["label"] = label
+                    if fan.get("rpm") is None:
+                        fan["rpm"] = number(p)
+                    if driver == "dell_smm":
+                        fan["max_rpm"] = number(path / (name + "_max"))
+                        fan["pwm"] = number(path / ("pwm" + name[3:]))
+                else:
+                    if label:
+                        result["sensor_labels"].setdefault(name, label)
+                    temps = result["temperatures_C"]
+                    if temps.get(name) is None:
+                        value = number(p)
+                        temps[name] = value / 1000 if value is not None else None
+    for driver in ("coretemp", "amdgpu", "nouveau", "nvidia"):
+        path = devices.get(driver)
+        if path:
+            for metric in ("power1_average", "power1_input"):
+                watts = number(path / metric)
+                if watts is not None:
+                    result["power_W"][driver] = round(watts / 1e6, 2)
+                    break
+            value = number(path / "temp1_input")
+            if value is not None:
+                result["temperatures_C"][driver] = value / 1000
+    return result
+
+
+def display(data, as_json):
+    if as_json:
+        print(json.dumps(data, ensure_ascii=False), flush=True)
+        return
+    for key, value in data.items():
+        if isinstance(value, dict):
+            print(key)
+            for name, item in value.items():
+                if isinstance(item, dict):
+                    item = "  ".join(f"{k}={v}" for k, v in item.items())
+                print(f"  {name}  {item}")
+        else:
+            print(f"{key:<16}{value}")
+    sys.stdout.flush()
+
+
+def profile(mode):
+    path = SYS / "firmware/acpi/platform_profile"
+    choices = read(path.with_name("platform_profile_choices"))
+    if not choices:
+        raise RuntimeError("The kernel does not expose platform_profile")
+    if mode:
+        if mode not in choices.split():
+            raise ValueError("Available profiles: " + choices)
+        path.write_text(mode + "\n")
+        if read(path) != mode:
+            raise RuntimeError("The active profile differs from the requested profile")
+    return dict(profile=read(path), choices=choices.split())
+
+
+def port(file):
+    def call(op, fan=0, value=0):
+        # _IOWR('D', 1, struct request), Linux x86
+        buf = bytearray(struct.pack("=4I", op, fan, value, 0))
+        try:
+            fcntl.ioctl(file, 0xC0104401, buf)
+        except OSError as exc:
+            raise OSError(
+                exc.errno, f"{OPS[op]} fan={fan+1} value={value} {exc.strerror}"
+            ) from exc
+        return struct.unpack("=4I", buf)[3]
+
+    return call
+
+
+def optional(call, *args):
+    try:
+        return call(*args)
+    except OSError as exc:
+        if exc.errno != errno.EIO:
+            raise
+        return None
+
+
+def temperature(call, i):
+    value = call(TEMP, i)
+    if value == 153:
+        time.sleep(0.1)
+        value = call(TEMP, i)
+    return value
+
+
+def discover(call):
+    tables = {}
+    empty = 0
+    for i in range(16):
+        state = optional(call, STATE, i)
+        table = []
+        if state is not None:
+            for k in range(7):
+                speed = optional(call, NOMINAL, i, k)
+                if speed is None or speed > 30000 or (table and speed <= table[-1]):
+                    break
+                table.append(speed)
+        if state is None or (
+            i >= 4 and not any(table) and not optional(call, SPEED, i)
+        ):
+            if i >= 4:
+                empty += 1
+                if empty >= 3:
+                    break
+            continue
+        empty = 0
+        tables[i] = table
+    probes = [i for i in range(10) if 0 < (optional(temperature, call, i) or 0) <= 127]
+    return tables, probes
+
+
+def sample(call, tables, probes):
+    temps = {i: temperature(call, i) for i in probes}
+    fans = {i: (call(STATE, i), call(SPEED, i)) for i in tables}
+    if not tables or 0 not in temps or any(not 0 < t <= 127 for t in temps.values()):
+        raise RuntimeError("Incomplete fan or temperature readings")
+    for i, (level, speed) in fans.items():
+        if (
+            len(tables[i]) < 2
+            or not 0 <= level < len(tables[i])
+            or not 0 <= speed <= 30000
+        ):
+            raise RuntimeError(
+                f"Fan {i+1} has an invalid level table or reading: {tables[i]} {fans[i]}"
+            )
+    return temps, fans
+
+
+def validate_layout(tables, probes):
+    # Never take global ownership with fewer channels than the native driver sees.
+    native = status()
+    required = {int(k[3:]) - 1 for k in native["fans"]}
+    sensors = {int(k[4:]) - 1 for k in native["temperatures_C"] if k.startswith("temp")}
+    model = native["model"] or ""
+    if "DA16260" in model:
+        required.update(range(2))
+        sensors.update(range(8))
+    if "MB16250" in model:
+        required.update(range(3))
+    if not required.issubset(tables) or not sensors.issubset(probes):
+        raise RuntimeError(
+            "Firmware discovery missed a known fan or temperature sensor"
+        )
+
+
+def curve(text, table, op=RPM):
+    top = table[-1] if op == RPM else len(table) - 1
+    nodes = []
+    for pair in text.split(","):
+        t, v = pair.split(":")
+        nodes.append((int(t), top if v == "max" else int(v)))
+    if (op == RPM and len(table) < 3) or len(nodes) != 7 or nodes[-1][1] != top:
+        raise ValueError(
+            "Curves require seven points ending at the maximum. RPM curves require two positive levels."
+        )
+    for j, (t, v) in enumerate(nodes):
+        if not 20 <= t <= 90 or not 0 <= v <= top:
+            raise ValueError("Curve temperature or speed is out of range")
+        if j and (t - nodes[j - 1][0] < 3 or v < nodes[j - 1][1]):
+            raise ValueError(
+                "Space temperatures at least 3 C apart and keep speeds constant or increasing"
+            )
+    return nodes
+
+
+def interpolate(nodes, temp, op=RPM):
+    if temp <= nodes[0][0]:
+        return nodes[0][1]
+    for (x, a), (y, b) in zip(nodes, nodes[1:]):
+        if temp < y:
+            if op == LEVEL:
+                return a
+            return a + round((b - a) * (temp - x) / (y - x))
+    return nodes[-1][1]
+
+
+def plan(args, tables, fans):
+    targets = {}
+    for kind in ("level", "rpm", "curve", "level_curve"):
+        for spec in getattr(args, kind):
+            fan, value = spec.split("=", 1)
+            i = int(fan) - 1
+            if i not in tables or i in targets:
+                raise ValueError("Unknown or duplicate fan ID: " + fan)
+            table = tables[i]
+            if kind.endswith("curve"):
+                op = RPM if kind == "curve" else LEVEL
+                targets[i] = (op, curve(value, table, op))
+            else:
+                v = int(value)
+                if kind == "rpm" and (len(table) < 3 or not 0 <= v <= table[-1]):
+                    raise ValueError(
+                        f"Fan {fan} does not support this RPM target. Nominal speeds: {table}"
+                    )
+                if kind == "level" and not 0 <= v < len(table):
+                    raise ValueError(
+                        f"Fan {fan} level is out of range. Nominal speeds: {table}"
+                    )
+                targets[i] = (RPM if kind == "rpm" else LEVEL, v)
+    if not targets:
+        raise ValueError("Specify --level, --rpm, --curve or --level-curve")
+    for i in tables:
+        targets.setdefault(i, (LEVEL, fans[i][0]))
+    return targets
+
+
+class RestoreError(RuntimeError):
+    pass
+
+
+def restore(call):
+    try:
+        call(AUTO)
+    except OSError as exc:
+        raise RestoreError(
+            "Could not confirm BIOS control. Stop heavy workloads, check the fans and retry 'auto'. Restart if necessary."
+        ) from exc
+    print("The BIOS accepted the automatic control request", file=sys.stderr)
+
+
+class Feedback:
+    def __init__(self, op, target, speed, now):
+        self.op, self.target, self.changed = op, target, now
+        self.moving = speed > 0
+        self.above = self.misses = 0
+
+    def check(self, i, level, speed, low, age, now):
+        target = self.target
+        since = now - self.changed
+        if self.op == LEVEL:
+            low_policy = target == 0 and level == 1 and speed <= low
+            if target and age >= 8 and speed == 0:
+                raise RuntimeError(f"Fan {i+1} stopped")
+            if since >= 8 and level != target and not low_policy:
+                raise RuntimeError(
+                    f"Fan {i+1} requested level {target}, reported level {level} at {speed} RPM"
+                )
+            return
+        if target and speed == 0 and (self.moving or since >= 5):
+            raise RuntimeError(f"Fan {i+1} stopped")
+        self.moving |= speed > 0
+        if since < 13:
+            return
+        tolerance = max(40 if target < low else 150, target // 20)
+        floor = target < low and target + tolerance < speed <= low + max(150, low // 20)
+        self.above = min(3, self.above + 1) if floor else 0
+        self.misses = (
+            0 if floor or abs(speed - target) <= tolerance else self.misses + 1
+        )
+        if self.misses >= 3:
+            raise RuntimeError(
+                f"Fan {i+1} requested {target} RPM, measured {speed} RPM"
+            )
+
+
+def priority(item):
+    op, value = item[1]
+    return 1 if op == RPM else 2 if value == 0 else 0
+
+
+def run(
+    call, args, tables, probes, *, stop=None, notify=None, updates=None, alive=None
+):
+    validate_layout(tables, probes)
+    temps, fans = sample(call, tables, probes)
+    targets = plan(args, tables, fans)
+    held = max(temps.values())
+    if held >= 90:
+        raise RuntimeError("Temperature reached 90 C")
+    if args.dry_run:
+        display(
+            {
+                "peak_C": held,
+                "targets": {i + 1: {OPS[k]: v} for i, (k, v) in targets.items()},
+            },
+            args.json,
+        )
+        return
+    last = {}
+    initial = fans
+    start = time.monotonic()
+    deadline = start + args.seconds if args.seconds else float("inf")
+
+    def done():
+        return (
+            time.monotonic() >= deadline
+            or (stop and stop.is_set())
+            or (alive and not alive())
+        )
+
+    if done():
+        return
+    mode_request = None
+    trace = []
+    try:
+        call(TAKE)
+        while not done():
+            applied = False
+            if updates is not None and not updates.empty():
+                change = updates.get_nowait()
+                if isinstance(change, dict):
+                    # Relinquish the old lease before firmware can reset ownership.
+                    mode_request = change
+                    call(AUTO)
+                    try:
+                        profile(change["mode"])
+                    except (OSError, ValueError, RuntimeError) as exc:
+                        change["error"] = str(exc)
+                    temps, fans = sample(call, tables, probes)
+                    if done():
+                        break
+                    if max(temps.values()) >= 90:
+                        raise RuntimeError("Temperature reached 90 C")
+                    call(TAKE)
+                    last.clear()
+                else:
+                    targets = plan(change, tables, initial)
+                    if args.seconds != change.seconds:
+                        deadline = (
+                            time.monotonic() + change.seconds
+                            if change.seconds
+                            else float("inf")
+                        )
+                    args = change
+                    applied = True
+                    held = 0
+            peak = max(temps.values())
+            if peak >= 90:
+                raise RuntimeError("Temperature reached 90 C")
+            if peak >= held or peak <= held - 3:
+                held = peak
+            report = {}
+            full = True
+            for i, (op, value) in sorted(targets.items(), key=priority):
+                if done():
+                    break
+                level, speed = fans[i]
+                now = time.monotonic()
+                curve_target = isinstance(value, list)
+                target = interpolate(value, held, op) if curve_target else value
+                prev = last.get(i)
+                if (
+                    op == RPM
+                    and curve_target
+                    and not applied
+                    and prev
+                    and prev.op == RPM
+                ):
+                    old = prev.target
+                    if old and not speed:
+                        prev.check(i, level, speed, tables[i][1], now - start, now)
+                    if (
+                        old
+                        and target
+                        and (
+                            not speed
+                            or (
+                                target != tables[i][-1]
+                                and (abs(target - old) < 60 or now - prev.changed < 3)
+                            )
+                        )
+                    ):
+                        target = old
+                full &= target == (tables[i][-1] if op == RPM else len(tables[i]) - 1)
+                if not prev or prev.op != op or prev.target != target:
+                    try:
+                        call(op, i, target)
+                    except OSError as exc:
+                        if notify:
+                            trace.append(
+                                dict(
+                                    fan=i + 1,
+                                    command=OPS[op],
+                                    target=target,
+                                    level=level,
+                                    rpm=speed,
+                                    peak_C=peak,
+                                    error=str(exc),
+                                )
+                            )
+                            notify(dict(trace=trace[-60:]))
+                        raise
+                    last[i] = Feedback(op, target, speed, now)
+                else:
+                    prev.check(i, level, speed, tables[i][1], now - start, now)
+                report[i + 1] = {
+                    "rpm": speed,
+                    "level": level,
+                    "target_" + OPS[op]: target,
+                    "limited": last[i].above == 3,
+                }
+            if done():
+                break
+            call(BEAT)
+            now = time.monotonic()
+            data = dict(
+                peak_C=peak,
+                governed_C=held,
+                temperatures_C={f"temp{i+1}": v for i, v in temps.items()},
+                full=full,
+                sampled_ms=int(now * 1000),
+                duration_s=args.seconds,
+                remaining_s=round(deadline - now, 1) if args.seconds else None,
+                fans=report,
+            )
+            if notify:
+                trace.append(data)
+                trace = trace[-60:]
+                notify(dict(data, trace=trace))
+            else:
+                display(data, args.json)
+            if mode_request:
+                mode_request["done"].set()
+                mode_request = None
+            delay = min(1, max(0, deadline - time.monotonic()))
+            if stop:
+                if stop.wait(delay):
+                    break
+            else:
+                time.sleep(delay)
+            temps, fans = sample(call, tables, probes)
+    finally:
+        if mode_request:
+            mode_request["error"] = (
+                "Could not resume fan control after the profile change"
+            )
+            mode_request["done"].set()
+        restore(call)
+
+
+def parser():
+    p = argparse.ArgumentParser(
+        description="Dell Control for Linux - fan and thermal management"
+    )
+    sub = p.add_subparsers(dest="command", required=True)
+    for cmd, help_text in [
+        ("status", "Show sensor readings without changing settings"),
+        ("profile", "Show or set the thermal profile"),
+        ("probe", "List firmware fan levels without changing settings"),
+        ("set", "Set individual fan targets without changing power profiles"),
+        ("auto", "Restore automatic BIOS fan control"),
+        ("session", "Show the background fan session"),
+        ("stop", "Stop the background fan session"),
+    ]:
+        s = sub.add_parser(cmd, help=help_text, description=help_text)
+        if cmd == "set":
+            s.add_argument(
+                "--background",
+                action="store_true",
+                help="Run through the system D-Bus service",
+            )
+            s.epilog = (
+                "Firmware control is global. Unspecified fans stay at their initial "
+                "levels until the session returns all fans to BIOS control."
+            )
+        if cmd != "auto":
+            s.add_argument("--json", action="store_true")
+        if cmd == "profile":
+            s.add_argument("mode", nargs="?")
+        if cmd == "status":
+            s.add_argument("--watch", type=float, metavar="SECONDS")
+        if cmd == "set":
+            for name, example in [
+                ("level", "1=2"),
+                ("rpm", "2=3000"),
+                ("curve", "1=25:1500,...,85:max"),
+                ("level-curve", "1=25:1,...,85:max"),
+            ]:
+                s.add_argument(
+                    "--" + name, action="append", default=[], metavar=example
+                )
+            s.add_argument(
+                "--seconds",
+                type=int,
+                default=30,
+                help="Session duration in seconds (1-3600, default 30)",
+            )
+            s.add_argument(
+                "--dry-run",
+                action="store_true",
+                help="Validate the plan without changing fan settings",
+            )
+    return p
+
+
+def main():
+    args = parser().parse_args()
+    if args.command == "status":
+        if args.watch is not None and not 0.5 <= args.watch <= 3600:
+            raise ValueError(
+                "The monitoring interval must be between 0.5 and 3600 seconds"
+            )
+        labels = {}
+        refreshed = time.monotonic()
+        while True:
+            if time.monotonic() - refreshed >= 60:
+                labels.clear()
+                refreshed = time.monotonic()
+            display(monitor_sample(labels), args.json)
+            if args.watch is None:
+                return
+            time.sleep(args.watch)
+    if args.command == "profile":
+        return display(profile(args.mode), args.json)
+    if args.command == "set" and not 1 <= args.seconds <= 3600:
+        raise ValueError("The session duration must be between 1 and 3600 seconds")
+    if args.command == "probe" and os.geteuid() != 0:
+        import client
+
+        return display(client.request("Firmware"), args.json)
+    if args.command in ("session", "stop") or getattr(args, "background", False):
+        import client
+
+        if args.command == "set":
+            if args.dry_run:
+                raise ValueError("Use --dry-run without --background")
+            data = {k: getattr(args, k) for k in client.KEYS}
+            return display(client.request("Start", data), args.json)
+        return display(
+            client.request("Stop" if args.command == "stop" else "State"), args.json
+        )
+    if not DEVICE.exists():
+        raise RuntimeError(
+            "Missing /dev/dell-fan. Build and load dell_fan.ko as described in linux/README.md."
+        )
+    with DEVICE.open("r+b", buffering=0) as file:
+        call = port(file)
+        if args.command == "auto":
+            return restore(call)
+        tables, probes = discover(call)
+        if args.command == "probe":
+            watts = optional(call, WATTS)
+            display(
+                dict(
+                    adapter_W=watts if watts and watts <= 1000 else None,
+                    temperatures_C={i + 1: temperature(call, i) for i in probes},
+                    fans={
+                        i
+                        + 1: dict(
+                            level=call(STATE, i), rpm=call(SPEED, i), nominal=table
+                        )
+                        for i, table in tables.items()
+                    },
+                ),
+                args.json,
+            )
+            validate_layout(tables, probes)
+            sample(call, tables, probes)
+            return
+        run(call, args, tables, probes)
+
+
+def entry():
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
+    signal.signal(signal.SIGHUP, signal.default_int_handler)
+    try:
+        main()
+    except KeyboardInterrupt:
+        sys.exit(130)
+    except (OSError, ValueError, RuntimeError) as exc:
+        sys.exit(f"dell-control: {exc}")

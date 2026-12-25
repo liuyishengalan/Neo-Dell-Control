@@ -1,3 +1,4 @@
+param([string]$OutputFile="..\Support\DellSupportView.exe")
 $ErrorActionPreference="Stop"
 Push-Location $PSScriptRoot
 try {
@@ -6,7 +7,7 @@ try {
   foreach($item in 'en','fr','es','zh-Hans','zh-Hant','DellSupport'){
     $flags+="/resource:Resources\$item.xml,$item.xml"
   }
-  $flags+='/out:..\Support\DellSupportView.exe'
+  $flags+="/out:$OutputFile"
   & "$fx\csc.exe" @flags SupportView.cs SupportData.cs Locale.cs WindowFrame.cs
   if($LASTEXITCODE){throw "Build failed"}
 } finally {Pop-Location}

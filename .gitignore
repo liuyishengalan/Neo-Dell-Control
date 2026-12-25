@@ -8,3 +8,6 @@
 
 # WebView2 fallback profile
 /Support/LocalData/
+
+# Shared Qt builds
+/build/

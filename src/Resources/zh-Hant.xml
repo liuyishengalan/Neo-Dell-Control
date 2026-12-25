@@ -193,6 +193,8 @@
   <text id="Continuous">持續執行</text>
   <text id="Start">開始控制</text>
   <text id="BiosAuto">恢復 BIOS 自動</text>
+  <text id="MaxRpmThirtySeconds">最高轉速 · 30 秒</text>
+  <text id="MaxRpmUnavailable">所有風扇均支援自訂 RPM 時才可使用。</text>
   <text id="MaxLevelThirtySeconds">最高可用檔 30 秒</text>
   <text id="FullSpeedThirtySeconds">全速 30 秒</text>
   <text id="Apply">套用變更</text>
@@ -261,6 +263,13 @@
   <text id="StartDateFormat">開始日期   YYYY-MM-DD</text>
   <text id="EndDateFormat">到期日期   YYYY-MM-DD</text>
   <text id="LevelZeroHint">0 檔使用韌體低速策略。設為 0 RPM 可請求停轉。</text>
+  <text id="Animations">動畫效果</text>
+  <text id="LevelMode">檔位</text>
+  <text id="Custom">自訂</text>
+  <text id="Hold">保持</text>
+  <text id="InitialLevel">接管時的檔位</text>
+  <text id="Nominal">標稱 {0} RPM</text>
+  <text id="ManualModeHint">每個風扇可獨立選擇檔位或自訂轉速。選擇「保持」會沿用接管時的檔位。</text>
   <text id="ManualHint">選擇韌體檔位，或通過滑桿和輸入框指定目標轉速。</text>
   <text id="LevelsOnlyHint">僅支援檔位調節。轉速為韌體標稱值。</text>
   <text id="InvalidRpm">目標轉速須為滑桿範圍內的整數。</text>
@@ -339,6 +348,7 @@
   <text id="LevelInSentence"> 的 </text>
   <text id="MissingSignature">未檢測到 Dell DIAG 簽名</text>
   <text id="InvalidSmmResponse">無效的 Dell SMM 回應</text>
+  <text id="LevelThreeRefused">韌體不接受風扇 {0} 的 3 檔請求。&#10;請在「手動調速」中選擇「自訂」，拖曳滑桿設定目標轉速。</text>
   <text id="StageRejectedHint">風扇 {0} 的 {1} 檔請求遭拒。請嘗試拖曳滑桿設定目標 RPM</text>
   <text id="StageRejected">風扇 {0} 的 {1} 檔請求被韌體拒絕（0x01A3，EAX 0x{2:X8}）</text>
   <text id="TakeoverFailed">無法接管風扇</text>

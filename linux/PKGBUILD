@@ -1,0 +1,25 @@
+pkgbase=dell-control
+pkgname=(dell-control dell-control-dkms)
+pkgver=0.4.6
+pkgrel=6
+arch=(x86_64)
+license=(GPL-3.0-only)
+makedepends=(cmake qt6-declarative qt6-webengine)
+build() {
+    cd "$startdir"
+    make gui
+}
+package_dell-control() {
+    pkgdesc="Dell fan monitoring and control with a Qt Quick GUI"
+    depends=(qt6-declarative python python-dbus python-gobject polkit systemd)
+    optdepends=('dell-control-dkms: firmware fan control' 'qt6-webengine: optional built-in Dell Support browser')
+    cd "$startdir"
+    make DESTDIR="$pkgdir" install
+}
+package_dell-control-dkms() {
+    pkgdesc="Dell Control LegacyDiags fan module"
+    license=(GPL-2.0-only)
+    depends=(dkms)
+    cd "$startdir"
+    make DESTDIR="$pkgdir" install-dkms
+}

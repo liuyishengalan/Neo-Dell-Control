@@ -193,6 +193,8 @@ ID du chargeur   </text>
   <text id="Continuous">En continu</text>
   <text id="Start">Démarrer</text>
   <text id="BiosAuto">Auto BIOS</text>
+  <text id="MaxRpmThirtySeconds">RPM max. · 30 s</text>
+  <text id="MaxRpmUnavailable">Tous les ventilateurs doivent accepter une consigne en RPM.</text>
   <text id="MaxLevelThirtySeconds">Max. · 30 s</text>
   <text id="FullSpeedThirtySeconds">Plein régime · 30 s</text>
   <text id="Apply">Appliquer</text>
@@ -261,6 +263,13 @@ ID du chargeur   </text>
   <text id="StartDateFormat">Début   AAAA-MM-JJ</text>
   <text id="EndDateFormat">Fin   AAAA-MM-JJ</text>
   <text id="LevelZeroHint">Le niveau 0 utilise la vitesse basse du microprogramme. Réglez 0 RPM pour demander l’arrêt.</text>
+  <text id="Animations">Animations</text>
+  <text id="LevelMode">Niveaux</text>
+  <text id="Custom">Personnalisé</text>
+  <text id="Hold">Maintenir</text>
+  <text id="InitialLevel">Niveau initial</text>
+  <text id="Nominal">Nominal {0} RPM</text>
+  <text id="ManualModeHint">Choisissez un niveau ou une vitesse personnalisée pour chaque ventilateur. Maintenir conserve le niveau initial.</text>
   <text id="ManualHint">Choisissez un niveau ou réglez la vitesse avec le curseur ou le champ de saisie.</text>
   <text id="LevelsOnlyHint">Niveaux uniquement. Les vitesses sont nominales.</text>
   <text id="InvalidRpm">Saisissez un entier dans la plage du curseur.</text>
@@ -339,6 +348,7 @@ Quitter quand même ?</text>
   <text id="LevelInSentence"> niveau </text>
   <text id="MissingSignature">Signature Dell DIAG introuvable</text>
   <text id="InvalidSmmResponse">Réponse Dell SMM incorrecte</text>
+  <text id="LevelThreeRefused">Le micrologiciel a refusé le niveau 3 du ventilateur {0}. En mode Manuel, choisissez Personnalisé et déplacez le curseur pour régler la vitesse.</text>
   <text id="StageRejectedHint">Ventilateur {0}, niveau {1} refusé. Essayez de régler le régime cible avec le curseur</text>
   <text id="StageRejected">Niveau {1} du ventilateur {0} refusé (0x01A3, EAX 0x{2:X8})</text>
   <text id="TakeoverFailed">Commande des ventilateurs impossible</text>

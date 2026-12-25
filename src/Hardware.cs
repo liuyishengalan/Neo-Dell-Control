@@ -605,6 +605,9 @@ static class Guard {
                         if(!Alive()||timer.Elapsed.TotalSeconds>=end)break;
                         var sample=port.Sample();
                         var peak=p.Check(sample);
+#if QT_BRIDGE
+                        if(peak>=90)throw new IOException("Temperature reached 90 C. Stopping fan control.");
+#endif
                         if(!Alive()||timer.Elapsed.TotalSeconds>=end)break;
                         if(!taken||reassert){taken=true;port.Take();}
                         int limited=0;
@@ -654,7 +657,13 @@ static class Guard {
                         int left=p.seconds==0?-1:(int)Math.Ceiling(end-timer.Elapsed.TotalSeconds);
                         // A previous tray UI may still launch the helper after an in-place update.
                         string sampleLine=String.Join(",",sample)+","+left+",0,"+limited;
+#if QT_BRIDGE
+                        // Report the effective targets after hysteresis and RPM pacing.
+                        var goals=Enumerable.Range(0,ids.Length).Select(i=>feedback[i]==null?"s"+last[i]:"r"+feedback[i].Target);
+                        Console.WriteLine(sampleLine+","+(full?1:0)+"|"+String.Join(",",goals));
+#else
                         Console.WriteLine(args[0]=="--guard-v2"?sampleLine+","+(full?1:0):sampleLine);
+#endif
                         stop.WaitOne(1000);
                     }
                     if(!stop.WaitOne(0)&&!Alive())err=L.Get("HeartbeatTimeout");

@@ -1,0 +1,12 @@
+__pycache__/
+*.ko
+*.o
+*.mod
+*.mod.c
+*.cmd
+Module.symvers
+modules.order
+build/
+pkg/
+src/
+*.pkg.tar.*

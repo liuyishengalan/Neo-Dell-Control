@@ -193,6 +193,8 @@ ID del adaptador   </text>
   <text id="Continuous">Continuo</text>
   <text id="Start">Iniciar</text>
   <text id="BiosAuto">Auto BIOS</text>
+  <text id="MaxRpmThirtySeconds">RPM máx. · 30 s</text>
+  <text id="MaxRpmUnavailable">Todos los ventiladores deben admitir el ajuste por RPM.</text>
   <text id="MaxLevelThirtySeconds">Máx. · 30 s</text>
   <text id="FullSpeedThirtySeconds">Máximo · 30 s</text>
   <text id="Apply">Aplicar</text>
@@ -261,6 +263,13 @@ ID del adaptador   </text>
   <text id="StartDateFormat">Inicio   AAAA-MM-DD</text>
   <text id="EndDateFormat">Fin   AAAA-MM-DD</text>
   <text id="LevelZeroHint">El nivel 0 usa la velocidad baja del firmware. Ajuste 0 RPM para solicitar la parada.</text>
+  <text id="Animations">Animaciones</text>
+  <text id="LevelMode">Niveles</text>
+  <text id="Custom">Personalizado</text>
+  <text id="Hold">Mantener</text>
+  <text id="InitialLevel">Nivel inicial</text>
+  <text id="Nominal">Nominal {0} RPM</text>
+  <text id="ManualModeHint">Elija un nivel o una velocidad personalizada para cada ventilador. Mantener conserva el nivel inicial.</text>
   <text id="ManualHint">Elija un nivel o ajuste las RPM con el deslizador o el campo de entrada.</text>
   <text id="LevelsOnlyHint">Solo niveles. Las velocidades son valores nominales.</text>
   <text id="InvalidRpm">Introduzca un entero en el intervalo del deslizador.</text>
@@ -339,6 +348,7 @@ ID del adaptador   </text>
   <text id="LevelInSentence"> nivel </text>
   <text id="MissingSignature">Firma Dell DIAG no detectada</text>
   <text id="InvalidSmmResponse">Respuesta Dell SMM no válida</text>
+  <text id="LevelThreeRefused">El firmware no aceptó el nivel 3 del ventilador {0}. En Manual, seleccione Personalizado y arrastre el deslizador para ajustar las RPM.</text>
   <text id="StageRejectedHint">Ventilador {0}, nivel {1} rechazado. Pruebe a ajustar las RPM con el deslizador</text>
   <text id="StageRejected">El firmware rechazó el nivel {1} del ventilador {0} (0x01A3, EAX 0x{2:X8})</text>
   <text id="TakeoverFailed">No se pudo asumir el control</text>

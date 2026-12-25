@@ -1,5 +1,7 @@
 # Dell Control
 
+The [Windows Qt build](windows/README.md) and [Linux desktop and CLI](linux/README.md) share one [Qt 6 and QML interface](gui/). Windows uses the original WebView2 support window for warranty lookup. The Windows Qt build is available for testing. The existing Windows release and screenshots below describe the WPF version.
+
 Dell Control is an independent Windows desktop app for monitoring and adjusting cooling on compatible Dell laptops. It shows measured fan speeds alongside your targets, so you can see how the firmware responds as temperatures change.
 
 ![Dell Pro Max 16 Plus overview with CPU and GPU readings, battery health, three fan speeds and the active thermal profile](docs/DellControlProMax16Plus.png)

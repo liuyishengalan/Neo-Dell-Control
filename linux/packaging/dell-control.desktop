@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Dell Control
+Comment=Monitor sensors and manage Dell fan curves
+Exec=dell-control-gui
+Icon=dell-control
+StartupWMClass=dell-control-gui
+Terminal=false
+Categories=System;Monitor;
