@@ -451,6 +451,14 @@ def priority(item):
     return 1 if op == RPM else 2 if value == 0 else 0
 
 
+def all_fixed_maximum(targets, tables):
+    return all(
+        not isinstance(value, list)
+        and value == (tables[i][-1] if op == RPM else len(tables[i]) - 1)
+        for i, (op, value) in targets.items()
+    )
+
+
 def run(
     call, args, tables, probes, *, stop=None, notify=None, updates=None, alive=None
 ):
@@ -458,7 +466,7 @@ def run(
     temps, fans = sample(call, tables, probes)
     targets = plan(args, tables, fans)
     held = max(temps.values())
-    if held >= 90:
+    if held >= 90 and not all_fixed_maximum(targets, tables):
         raise RuntimeError("Temperature reached 90 C")
     if args.dry_run:
         display(
@@ -502,7 +510,9 @@ def run(
                     temps, fans = sample(call, tables, probes)
                     if done():
                         break
-                    if max(temps.values()) >= 90:
+                    if max(temps.values()) >= 90 and not all_fixed_maximum(
+                        targets, tables
+                    ):
                         raise RuntimeError("Temperature reached 90 C")
                     call(TAKE)
                     last.clear()
@@ -518,7 +528,7 @@ def run(
                     applied = True
                     held = 0
             peak = max(temps.values())
-            if peak >= 90:
+            if peak >= 90 and not all_fixed_maximum(targets, tables):
                 raise RuntimeError("Temperature reached 90 C")
             if peak >= held or peak <= held - 3:
                 held = peak

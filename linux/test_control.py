@@ -117,6 +117,13 @@ class Tests(unittest.TestCase):
             self.session("--level", "1=0")
         self.assertFalse(self.fw.commands)
 
+    def test_hot_start_at_fixed_maximum(self):
+        self.fw.temp = 90
+        self.session(
+            "--level", "1=3", "--level", "2=2", "--seconds", "1"
+        )
+        self.assertEqual(self.fw.commands[-1][0], ctl.AUTO)
+
     def test_missing_channel(self):
         ctl.status.return_value["fans"]["fan3"] = {}
         with self.assertRaises(RuntimeError):
@@ -285,12 +292,30 @@ class Tests(unittest.TestCase):
                 self.session("--level", "1=1")
         self.assertEqual(self.fw.commands[-1][0], ctl.AUTO)
 
-    def test_max_rpm_still_stops_at_cutoff(self):
-        with patch.object(ctl.time, "sleep", lambda _: setattr(self.fw, "temp", 90)):
-            with self.assertRaisesRegex(RuntimeError, "90"):
-                self.session("--rpm", "1=4300", "--rpm", "2=3700", "--seconds", "30")
+    def test_max_rpm_continues_at_cutoff(self):
+        def heat_up(seconds):
+            self.now += seconds
+            self.fw.temp = 90
+
+        with patch.object(ctl.time, "sleep", heat_up):
+            self.session(
+                "--rpm", "1=4300", "--rpm", "2=3700", "--seconds", "2"
+            )
         self.assertIn((ctl.RPM, 0, 4300), self.fw.commands)
         self.assertIn((ctl.RPM, 1, 3700), self.fw.commands)
+        self.assertEqual(self.fw.commands[-1][0], ctl.AUTO)
+
+    def test_curve_still_stops_at_cutoff(self):
+        with patch.object(ctl.time, "sleep", lambda _: setattr(self.fw, "temp", 90)):
+            with self.assertRaisesRegex(RuntimeError, "90"):
+                self.session(
+                    "--curve",
+                    "1=25:1000,40:2000,50:3000,60:3100,70:3400,78:3500,85:max",
+                    "--level",
+                    "2=2",
+                    "--seconds",
+                    "30",
+                )
         self.assertEqual(self.fw.commands[-1][0], ctl.AUTO)
 
     def test_mismatch(self):
