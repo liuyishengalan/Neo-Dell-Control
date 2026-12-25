@@ -14,6 +14,11 @@ sealed class TestPort : IDisposable {
         Wmi.Model = "Dell Pro Max 16 Plus MB16250";
         layout.tables.Add(0, new[] {0, 4300, 5600});
         layout.tables.Add(1, new[] {0, 2400, 3700, 5400});
+        if (Environment.GetEnvironmentVariable("TEST_THREE") == "1") {
+            layout.tables.Add(2, new[] {0, 2300, 3100, 4100});
+            levels = new[] {1, 2, 1};
+            rpm = new[] {4300, 3700, 2300};
+        }
     }
     public int[] Sample() {
         var sample = Enumerable.Repeat(-1, 42).ToArray();
@@ -23,7 +28,9 @@ sealed class TestPort : IDisposable {
         rpm.CopyTo(sample, 10);
         return sample;
     }
-    public AdapterPower ReadAdapter() { return new AdapterPower(); }
+    public AdapterPower ReadAdapter() {
+        return Trace.Contains("take") ? new AdapterPower(130, 130, 3) : new AdapterPower(65, 65, 3);
+    }
     public void Take() { Trace += "take "; }
     public void Set(int id, int level) { levels[id] = level; rpm[id] = layout.tables[id][level]; }
     public void SetTarget(int id, int target) { rpm[id] = target; }

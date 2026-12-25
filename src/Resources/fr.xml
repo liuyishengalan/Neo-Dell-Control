@@ -377,4 +377,19 @@ Quitter quand même ?</text>
   <text id="ListSeparator">, </text>
   <text id="LevelFormat">Niveau {0}</text>
   <text id="HeatAlertMessage">Plus de {0} °C pendant {1} s. Actuellement {2} °C. Vérifiez la ventilation.</text>
+  <text id="ThermalCutoff">Seuil de 90 °C atteint. Contrôle arrêté.</text>
+  <text id="CutoffHint">À 90 °C, le BIOS reprend le contrôle.</text>
+  <text id="MaximumActive">Tous les ventilateurs sont réglés au maximum.</text>
+  <text id="Connected">Connecté</text>
+  <text id="WindowsMonitorOnly">Surveillance seule. Vérifiez les droits administrateur et Dell WMI.</text>
+  <text id="NoFanSensors">Aucun ventilateur détecté.</text>
+  <text id="ExitRestoresBios">Le BIOS reprend la main à la fermeture.</text>
+  <text id="ReadLevels">Lire les niveaux du BIOS</text>
+  <text id="SavePreset">Enregistrer le préréglage</text>
+  <text id="LoadPreset">Charger le préréglage</text>
+  <text id="KeepTimer">Appliquer sans modifier la minuterie ?</text>
+  <text id="ChangeTimer">Appliquer et modifier la minuterie ?</text>
+  <text id="StartControl">Activer le contrôle des ventilateurs ?</text>
+  <text id="ConfirmAction">Confirmer</text>
+  <text id="HeatRange">1 à 88 °C. La température doit dépasser le seuil et rester sous 90 °C.</text>
 </resources>

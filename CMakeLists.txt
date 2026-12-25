@@ -10,11 +10,11 @@ qt_standard_project_setup(REQUIRES 6.5)
 qt_add_executable(dell-control-gui "${GUI}/main.cpp" "${GUI}/transport.h")
 target_include_directories(dell-control-gui PRIVATE "${GUI}")
 target_link_libraries(dell-control-gui PRIVATE Qt6::Quick Qt6::QuickControls2 Qt6::Widgets Qt6::Network)
-set(UI_FILES Main.qml ViewMotion.qml ManualTargets.js TargetSlider.qml Glyph.qml Caption.qml Plot.qml Rotor.qml Trend.qml)
+set(UI_FILES Main.qml ViewMotion.qml ManualTargets.js TargetSlider.qml Glyph.qml Caption.qml Plot.qml Rotor.qml Trend.qml laptop-placeholder.png)
 list(TRANSFORM UI_FILES PREPEND "${GUI}/")
 qt_add_resources(dell-control-gui ui PREFIX "/" BASE "${GUI}" FILES ${UI_FILES})
 qt_add_resources(dell-control-gui pictures PREFIX "/" BASE "${ASSET_DIR}"
-    FILES "${ASSET_DIR}/control.ico" "${ASSET_DIR}/promax.png" "${ASSET_DIR}/xps.png" "${ASSET_DIR}/dell.path")
+    FILES "${ASSET_DIR}/control.ico" "${ASSET_DIR}/dell.path")
 qt_add_resources(dell-control-gui strings PREFIX "/" BASE "${TEXT_DIR}" FILES
     "${TEXT_DIR}/DellSupport.xml" "${TEXT_DIR}/en.xml" "${TEXT_DIR}/fr.xml" "${TEXT_DIR}/es.xml"
     "${TEXT_DIR}/zh-Hans.xml" "${TEXT_DIR}/zh-Hant.xml")
@@ -29,8 +29,9 @@ if(WIN32)
     set_target_properties(dell-control-gui PROPERTIES WIN32_EXECUTABLE TRUE OUTPUT_NAME "Dell Control")
     target_compile_options(dell-control-gui PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/utf-8>")
     target_link_options(dell-control-gui PRIVATE "/MANIFESTUAC:level='requireAdministrator' uiAccess='false'")
+    find_program(POWERSHELL_EXECUTABLE NAMES pwsh.exe powershell.exe REQUIRED)
     add_custom_target(windows-helpers ALL
-        COMMAND powershell.exe -NoProfile -File "${ROOT}/windows/helpers.ps1" -OutputDir "$<TARGET_FILE_DIR:dell-control-gui>"
+        COMMAND "${POWERSHELL_EXECUTABLE}" -NoProfile -File "${ROOT}/windows/helpers.ps1" -OutputDir "$<TARGET_FILE_DIR:dell-control-gui>"
         VERBATIM)
     add_dependencies(dell-control-gui windows-helpers)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -67,6 +68,17 @@ if(BUILD_TESTING)
     qt_add_resources(support-test fixtures PREFIX "/" BASE "${TEXT_DIR}"
         FILES "${TEXT_DIR}/DellSupport.xml" "${TEXT_DIR}/Fixtures.xml")
     add_test(NAME support-data COMMAND support-test)
+    if(WIN32)
+        add_executable(bridge-pipe-test "${ROOT}/tests/bridgepipe.cpp")
+        target_link_libraries(bridge-pipe-test PRIVATE Qt6::Core)
+        set(SIM_DIR "${CMAKE_CURRENT_BINARY_DIR}/bridge-tests")
+        add_test(NAME bridge-simulation
+            COMMAND "${POWERSHELL_EXECUTABLE}" -NoProfile -File "${ROOT}/windows/helpers.ps1"
+                -OutputDir "${SIM_DIR}" -Simulation)
+        set_tests_properties(bridge-simulation PROPERTIES FIXTURES_SETUP simulation)
+        add_test(NAME bridge-pipe COMMAND bridge-pipe-test "${SIM_DIR}/BridgeTest.exe")
+        set_tests_properties(bridge-pipe PROPERTIES FIXTURES_REQUIRED simulation TIMEOUT 20)
+    endif()
     find_program(QML_TEST_RUNNER qmltestrunner HINTS "${QT6_INSTALL_PREFIX}/lib/qt6/bin" /usr/lib/qt6/bin)
     if(QML_TEST_RUNNER)
         add_test(NAME motion COMMAND "${QML_TEST_RUNNER}" -input "${ROOT}/tests")

@@ -24,6 +24,12 @@
 #include <QSystemTrayIcon>
 #include <QTimer>
 
+#ifdef Q_OS_WIN
+#include "../windows/traymenu.h"
+#else
+using TrayMenu = QMenu;
+#endif
+
 class Backend final : public QObject {
   Q_OBJECT
   Q_CLASSINFO("D-Bus Interface", "org.dellcontrol.Window")
@@ -257,6 +263,19 @@ class Backend final : public QObject {
   bool pending = false, polling = false, probing = false;
 
   bool triedProbe = false;
+  void markOffline() {
+    // A transport failure is not an acknowledgement from the guard.
+    const bool unconfirmed = state.value("active").toBool() ||
+                             state.value("restore_failed").toBool();
+    state.clear();
+    if (unconfirmed)
+      state["restore_failed"] = true;
+    triedProbe = false;
+    if (!levels.isEmpty()) {
+      levels.clear();
+      emit discovered();
+    }
+  }
   void autoProbe() {
     if (!triedProbe && !busy() && levels.isEmpty() &&
         readings.value("module").toBool() &&
@@ -280,7 +299,7 @@ class Backend final : public QObject {
     if (method == "Probe")
       probing = true;
     if ((method == "Start" || method == "Apply") &&
-        state["version"].toInt() >= 3)
+        state.value("version").toInt() >= 3)
       plan["desktop"] = true;
     transport->send(method, plan);
   }
@@ -299,13 +318,8 @@ class Backend final : public QObject {
         awaitTag = false;
       }
       if (method == "State") {
-        triedProbe = false;
-        state.clear();
-        if (!levels.isEmpty()) {
-          levels.clear();
-          emit discovered();
-        }
-      } else
+        markOffline();
+      } else if (error != "SensorTimeout")
         message = error;
     } else {
       if (method == "Diagnostics") {
@@ -468,7 +482,7 @@ public:
     return true;
   }
   Q_INVOKABLE void syncDevice(QString mode) {
-    if (syncing || busy() || state["active"].toBool() ||
+    if (syncing || busy() || state.value("active").toBool() ||
         (mode != "browser" && mode != "paste" && mode != "embedded"))
       return;
     if (webView2() && mode != "embedded")
@@ -517,7 +531,7 @@ public:
     request(state.value("active").toBool() ? "Stop" : "Auto");
   }
   Q_INVOKABLE void apply(QVariantMap plan) { request("Apply", plan); }
-  void setupTray(QQuickWindow *window, QMenu *menu) {
+  void setupTray(QQuickWindow *window, TrayMenu *menu) {
     this->window = window;
     if (!trayAvailable())
       return;
@@ -532,6 +546,9 @@ public:
     menu->addSeparator();
     auto exit = menu->addAction(
         "", window, [window] { QMetaObject::invokeMethod(window, "exitApp"); });
+#ifdef Q_OS_WIN
+    menu->configure(window, open, restore, exit);
+#endif
     auto translate = [this, open, restore, exit] {
       open->setText(strings["OpenApp"].toString());
       restore->setText(strings["BiosAuto"].toString());
@@ -539,17 +556,31 @@ public:
     };
     translate();
     connect(this, &Backend::languageChanged, menu, translate);
-    connect(this, &Backend::updated, menu, [this, restore] {
-      restore->setVisible(state["active"].toBool());
-      restore->setEnabled(!busy());
+    auto updateRestore = [this, restore] {
+      restore->setVisible(state.value("active").toBool() ||
+                          state.value("restore_failed").toBool());
+      restore->setEnabled(state.contains("active") && !busy());
+    };
+    updateRestore();
+    connect(this, &Backend::updated, menu, updateRestore);
+#ifdef Q_OS_WIN
+    // Explicitly show the styled widget. A native tray menu can bypass
+    // QMenu painting and keep hidden actions in the wrong order.
+    connect(&tray, &QSystemTrayIcon::activated, menu, [menu](auto reason) {
+      if (reason == QSystemTrayIcon::Context)
+        menu->showAtCursor();
     });
+#else
     tray.setContextMenu(menu);
-    connect(this, &Backend::sampled, this, [this] {
+#endif
+    auto refreshTray = [this] {
       QStringList lines{"Dell Control"};
       auto temps = readings.value("temperatures_C").toMap();
       if (temps.contains("temp1"))
         lines << temps["temp1"].toString() + " °C";
-      auto watts = state["power_W"].toMap();
+      auto watts = state.value("power_W").toMap();
+      if (!watts.contains("package-0"))
+        watts = readings.value("power_W").toMap();
       if (watts.contains("package-0"))
         lines << watts["package-0"].toString() + " W";
       if (this->window)
@@ -558,7 +589,9 @@ public:
       for (auto k : fans.keys())
         lines << k + ": " + fans[k].toMap().value("rpm").toString() + " RPM";
       tray.setToolTip(lines.join("\n"));
-    });
+    };
+    connect(this, &Backend::sampled, this, refreshTray);
+    connect(this, &Backend::updated, this, refreshTray);
     tray.show();
   }
   Backend() {
@@ -588,6 +621,21 @@ public:
                     QSettings().value("ui/locale", fallback).toString()))));
   }
   void startMonitoring() {
+#ifdef Q_OS_WIN
+    // Display local identity before the first WMI response. Never seed
+    // sensors, service tag, firmware capabilities or ownership from this.
+    QSettings bios("HKEY_LOCAL_MACHINE\\HARDWARE\\DESCRIPTION\\System\\BIOS",
+                   QSettings::NativeFormat);
+    QSettings cpu("HKEY_LOCAL_MACHINE\\HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0",
+                  QSettings::NativeFormat);
+    QVariantMap machine{{"cpu", cpu.value("ProcessorNameString").toString().trimmed()}};
+    ULONGLONG kb = 0;
+    if (GetPhysicallyInstalledSystemMemory(&kb) && kb)
+      machine["memory_GiB"] = qRound64(10.0 * kb / (1024 * 1024)) / 10.0;
+    readings = {{"model", bios.value("SystemProductName").toString().trimmed()},
+                {"bios", bios.value("BIOSVersion").toString().trimmed()},
+                {"machine", machine}, {"initializing", true}};
+#endif
     stale.setSingleShot(true);
     connect(&stale, &QTimer::timeout, this, [this] {
       readings["temperatures_C"] = QVariantMap{};
@@ -627,8 +675,18 @@ public:
     connect(transport, &Transport::disconnected, this,
             [this](const QString &error) {
               stale.stop();
+#ifdef Q_OS_WIN
+              // Drop live values and ownership, but keep the local identity
+              // for the device card and any in-flight warranty validation.
+              readings = {{"model", readings.value("model")},
+                          {"bios", readings.value("bios")},
+                          {"machine", readings.value("machine")}};
+              markOffline();
+#else
+              // The Linux monitoring subprocess is independent of D-Bus.
               readings.clear();
-              message = error;
+#endif
+              message = error == "SensorTimeout" ? strings[error].toString() : error;
               emit sampled();
               emit updated();
             });
@@ -685,16 +743,21 @@ int main(int argc, char **argv) {
   app.setApplicationName("Dell Control");
   QQuickStyle::setStyle("Basic");
   const bool smoke = app.arguments().contains("--smoke-test");
-  QMenu menu;
+  TrayMenu menu;
   Backend backend;
   if (!smoke && !Transport::claimWindow(&backend))
     return 0;
+#ifdef Q_OS_WIN
+  backend.startMonitoring();
+#endif
   QQmlApplicationEngine engine;
   engine.setInitialProperties({{"backend", QVariant::fromValue(&backend)}});
   engine.load(QUrl("qrc:/Main.qml"));
   if (engine.rootObjects().isEmpty())
     return 1;
+#ifndef Q_OS_WIN
   backend.startMonitoring();
+#endif
   if (!smoke)
     backend.setupTray(
         qobject_cast<QQuickWindow *>(engine.rootObjects().first()), &menu);
@@ -718,7 +781,8 @@ int main(int argc, char **argv) {
         win->setProperty("page", page);
       QTimer::singleShot(400, &app, [&, win] {
         app.exit(win->grabWindow().save("preview.png") &&
-                         !backend.data().isEmpty()
+                         !backend.data().isEmpty() &&
+                         !backend.data().value("initializing").toBool()
                      ? 0
                      : 2);
       });

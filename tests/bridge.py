@@ -71,7 +71,39 @@ class BridgeTest(unittest.TestCase):
         self.launch(TEST_HOT="1")
         result = self.send("Start", level=["1=1"])["result"]
         self.assertFalse(result["active"])
-        self.assertIn("90 C", result["message"])
+        self.assertIn("90 °C", result["message"])
+
+    def test_curve_cutoff(self):
+        self.launch(TEST_HOT="1")
+        result = self.send("Start", curve=[
+            "1=25:900,40:1500,50:3000,60:3500,70:4000,78:4600,85:5600",
+            "2=25:900,40:1500,50:3000,60:3500,70:4000,78:4600,85:5400",
+        ])["result"]
+        self.assertFalse(result["active"])
+        self.assertIn("90 °C", result["message"])
+
+    def test_hot_maximum(self):
+        self.launch(TEST_HOT="1")
+        maximum = self.send("Start", rpm=["1=5600", "2=5400"])["result"]
+        self.assertTrue(maximum["active"] and maximum["full"] and maximum["fixed_max"])
+        mixed = self.send("Apply", level=["1=2"], rpm=["2=5400"])["result"]
+        self.assertTrue(mixed["active"] and mixed["full"])
+        reduced = self.send("Apply", rpm=["1=5590", "2=5400"])["result"]
+        self.assertFalse(reduced["active"])
+        self.assertTrue(reduced["error"])
+        self.assertIn("restore", self.send("Diagnostics")["result"]["guard"])
+
+    def test_three_fans_and_adapter(self):
+        self.launch(TEST_THREE="1")
+        self.assertEqual(self.send("State")["result"]["adapter_W"], 65)
+        session = self.send("Start", level=["1=2", "2=3"], rpm=["3=3500"], seconds=0)["result"]
+        self.assertEqual(session["adapter_W"], 130)
+        self.assertIsNone(session["remaining_s"])
+        self.assertEqual(session["fans"]["3"]["target_rpm"], 3500)
+        self.assertTrue(self.send("Profile", mode="quiet")["result"]["active"])
+        self.assertEqual(self.send("State")["result"]["fans"]["3"]["target_rpm"], 3500)
+        self.assertFalse(self.send("Stop")["result"]["active"])
+        self.assertEqual(self.send("State")["result"]["adapter_W"], 65)
 
     def test_restore_failure(self):
         self.launch(TEST_FAIL_RESTORE="1")

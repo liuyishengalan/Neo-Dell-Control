@@ -3,7 +3,7 @@ $ErrorActionPreference="Stop"
 Push-Location $PSScriptRoot
 try {
   $fx="$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319"
-  $flags=@('/nologo','/target:winexe','/optimize+','/platform:x64','/codepage:65001','/resource:xps.png,xps.png','/resource:promax.png,promax.png','/resource:dell.path,dell.path','/r:System.Management.dll','/r:System.Xaml.dll',"/lib:$fx\WPF",'/r:PresentationFramework.dll','/r:PresentationCore.dll','/r:WindowsBase.dll','/r:UIAutomationTypes.dll','/r:System.Drawing.dll','/r:System.Windows.Forms.dll')
+  $flags=@('/nologo','/target:winexe','/optimize+','/platform:x64','/codepage:65001','/resource:..\gui\laptop-placeholder.png,laptop-placeholder.png','/resource:dell.path,dell.path','/r:System.Management.dll','/r:System.Xaml.dll',"/lib:$fx\WPF",'/r:PresentationFramework.dll','/r:PresentationCore.dll','/r:WindowsBase.dll','/r:UIAutomationTypes.dll','/r:System.Drawing.dll','/r:System.Windows.Forms.dll')
   if($Check -or $Stage){New-Item -ItemType Directory -Path ..\checks -Force | Out-Null}
   foreach($item in 'en','fr','es','zh-Hans','zh-Hant','DellSupport'){
     $flags+="/resource:Resources\$item.xml,$item.xml"

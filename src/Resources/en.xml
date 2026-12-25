@@ -377,4 +377,19 @@ Exit anyway?</text>
   <text id="ListSeparator">, </text>
   <text id="LevelFormat">Level {0}</text>
   <text id="HeatAlertMessage">Above {0} °C for {1} s. Now {2} °C. Check fan settings.</text>
+  <text id="ThermalCutoff">Temperature reached 90 °C. Fan control stopped.</text>
+  <text id="CutoffHint">At 90 °C, control returns to the BIOS.</text>
+  <text id="MaximumActive">All fans set to maximum speed.</text>
+  <text id="Connected">Connected</text>
+  <text id="WindowsMonitorOnly">Monitoring only. Check administrator access and Dell WMI.</text>
+  <text id="NoFanSensors">No fan sensors detected.</text>
+  <text id="ExitRestoresBios">Exiting requests BIOS control.</text>
+  <text id="ReadLevels">Read firmware levels</text>
+  <text id="SavePreset">Save preset</text>
+  <text id="LoadPreset">Load preset</text>
+  <text id="KeepTimer">Apply targets and keep the timer?</text>
+  <text id="ChangeTimer">Apply targets and change the timer?</text>
+  <text id="StartControl">Start fan control?</text>
+  <text id="ConfirmAction">Confirm</text>
+  <text id="HeatRange">1–88 °C. Alerts require a reading above the threshold and below 90 °C.</text>
 </resources>

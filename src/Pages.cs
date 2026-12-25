@@ -72,14 +72,11 @@ partial class PanelWindow {
     Grid Hero(){
         var g=new Grid{Height=211};
         g.Children.Add(new Ribbon());
-        bool art=Wmi.IsXps||Wmi.IsPro||remoteImage!=null;
-        if(art){
-            var img=new Image{Source=remoteImage??T.Image(Wmi.IsPro?"promax.png":"xps.png"),Stretch=Stretch.Uniform,Height=196,MaxWidth=remoteImage!=null?338:275,HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(0,0,remoteImage!=null?22:53,0)};
-            RenderOptions.SetBitmapScalingMode(img,BitmapScalingMode.HighQuality);
-            img.Effect=new DropShadowEffect{Color=Color.FromRgb(12,34,64),Opacity=.29,ShadowDepth=10,Direction=273,BlurRadius=21};
-            img.RenderTransformOrigin=new Point(.5,.5);img.RenderTransform=new RotateTransform(remoteImage==null&&!Wmi.IsPro?7:0);g.Children.Add(img);
-            AutomationProperties.SetName(img,Wmi.Name);
-        }
+        var img=new Image{Source=remoteImage??T.Image("laptop-placeholder.png"),Stretch=Stretch.Uniform,Height=196,MaxWidth=remoteImage!=null?338:275,HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(0,0,remoteImage!=null?22:53,0)};
+        RenderOptions.SetBitmapScalingMode(img,BitmapScalingMode.HighQuality);
+        if(remoteImage!=null)img.Effect=new DropShadowEffect{Color=Color.FromRgb(12,34,64),Opacity=.29,ShadowDepth=10,Direction=273,BlurRadius=21};
+        g.Children.Add(img);
+        AutomationProperties.SetName(img,Wmi.Name);
         var chip=Box(Txt(Wmi.Code,12,T.Muted,true),T.Card,6,5);chip.VerticalAlignment=VerticalAlignment.Center;
         chip.Visibility=Wmi.Code!=""?Visibility.Visible:Visibility.Collapsed;
         var name=new Viewbox{Stretch=Stretch.Uniform,StretchDirection=StretchDirection.DownOnly,HorizontalAlignment=HorizontalAlignment.Left,Child=Row(Txt(DisplayName(),Wmi.IsPro?28:34,T.Text,true),Gap(14),chip)};
@@ -89,7 +86,7 @@ partial class PanelWindow {
             Child=Row(Txt("GPU",13,T.Muted,true),Gap(9),Txt(L.Get(gpu.Models),15,T.Muted)),ToolTip=L.Get(gpu.Models)};
         var info=Stack(name,Gap(0,4),Txt(Specs(),15,T.Muted),Gap(0,3),graphics,Gap(0,8),
             Row(TagRow(),Gap(9),Txt("│",13,T.Muted),Gap(13),Txt("BIOS  "+Wmi.Version,14,T.Muted)),support);
-        info.Margin=new Thickness(28,0,art?(remoteImage!=null?345:290):24,0);info.VerticalAlignment=VerticalAlignment.Center;g.Children.Add(info);return g;
+        info.Margin=new Thickness(28,0,remoteImage!=null?345:290,0);info.VerticalAlignment=VerticalAlignment.Center;g.Children.Add(info);return g;
     }
     bool HasAdapter{get{return admin&&V("ac")==1&&adapter.Watts>0;}}
     string AdapterLabel(){

@@ -25,30 +25,50 @@ sealed class Bridge : IDisposable {
     readonly Stopwatch clock = Stopwatch.StartNew();
     readonly Map machine = new Map();
     readonly Power power = new Power();
+#if !CHECK
+    readonly BackgroundSensor<Dictionary<string, double>> energy;
+    readonly BackgroundSensor<GpuReading> graphics;
     GpuMonitor gpu;
-    GpuReading graphics;
-    long nextGpu, nextPoll, nextProfile, nextAdapter, lastFrame;
+    volatile string gpuModels;
+#endif
+    long nextPoll, nextProfile, nextAdapter, lastFrame;
     string profile = "", trace = "", failure = "";
     int adapter;
     Port port;
     Process guard;
     Task<string> line;
-    bool restoreFailed;
+    bool restoreFailed, curveActive;
     int[] initial, readings;
     Map active = new Map();
     Map sample;
     int duration;
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    static extern IntPtr GetStdHandle(int handle);
+
+    // Qt uses named pipes on Windows. The .NET Framework Console streams can
+    // stall after the first reply. Read and flush frames directly on the
+    // inherited handles, which remain owned by the process.
+    static Stream StandardPipe(FileAccess access) {
+        bool input = access == FileAccess.Read;
+        if (Environment.OSVersion.Platform != PlatformID.Win32NT)
+            return input ? Console.OpenStandardInput() : Console.OpenStandardOutput();
+        const int StdInputHandle = -10, StdOutputHandle = -11;
+        var handle = GetStdHandle(input ? StdInputHandle : StdOutputHandle);
+        return new FileStream(new Microsoft.Win32.SafeHandles.SafeFileHandle(handle, false),
+                              access, 4096, false);
+    }
 
     public static int Main(string[] args) {
         try {
             if (args.Length > 0)
                 return args[0] == "--guard-v2" ? Guard.Run(args) : 4;
             if (!Console.IsInputRedirected || !Console.IsOutputRedirected) return 4;
-            Console.SetIn(new StreamReader(Console.OpenStandardInput(), Encoding.UTF8));
-            Console.SetOut(new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) {AutoFlush = true});
+            using (var reader = new StreamReader(StandardPipe(FileAccess.Read), Encoding.UTF8))
+            using (var writer = new StreamWriter(StandardPipe(FileAccess.Write), new UTF8Encoding(false)) {AutoFlush = true})
             using (var bridge = new Bridge()) {
                 string input;
-                while ((input = Console.ReadLine()) != null) {
+                while ((input = reader.ReadLine()) != null) {
                     if (input.Length > 65536) return 4;
                     var request = json.Deserialize<Map>(input);
                     var method = (string)request["method"];
@@ -60,7 +80,7 @@ sealed class Bridge : IDisposable {
                         response["error"] = ex.Message;
                     }
                     if (bridge.sample != null) response["sample"] = bridge.sample;
-                    Console.WriteLine(json.Serialize(response));
+                    writer.WriteLine(json.Serialize(response));
                 }
             }
             return 0;
@@ -77,14 +97,26 @@ sealed class Bridge : IDisposable {
         Wmi.Version = "Test";
         Wmi.Tag = "ABC1234";
 #else
-        machine["cpu"] = Wmi.Read("Win32_Processor", "Name");
+        // Driver initialization and cold performance counters can take seconds.
+        // Keep both off the synchronous Dell/guard command path.
+        energy = new BackgroundSensor<Dictionary<string, double>>(power.Read);
+        graphics = new BackgroundSensor<GpuReading>(() => {
+            if (gpu == null) {
+                gpu = new GpuMonitor();
+                gpuModels = gpu.Models;
+            }
+            return gpu.Read();
+        });
+        string cpu = "";
+        try {
+            cpu = Convert.ToString(Microsoft.Win32.Registry.GetValue(
+                @"HKEY_LOCAL_MACHINE\HARDWARE\DESCRIPTION\System\CentralProcessor\0",
+                "ProcessorNameString", "")).Trim();
+        } catch { }
+        machine["cpu"] = cpu.Length > 0 ? cpu : Wmi.Read("Win32_Processor", "Name");
         double bytes;
         if (Double.TryParse(Wmi.InstalledMemory(), out bytes))
             machine["memory_GiB"] = Math.Round(bytes / 1073741824.0, 1);
-        try {
-            gpu = new GpuMonitor();
-            machine["graphics"] = new[] {gpu.Models};
-        } catch { }
 #endif
     }
 
@@ -146,20 +178,52 @@ sealed class Bridge : IDisposable {
             target[key] = Math.Round(n, 2);
     }
 
+#if !CHECK
+    // One outstanding read per source. Only the bridge thread publishes results.
+    sealed class BackgroundSensor<T> where T : class {
+        readonly Func<T> read;
+        readonly Stopwatch age = Stopwatch.StartNew();
+        Task<T> pending;
+        T latest;
+        long started, captured = -1;
+        public BackgroundSensor(Func<T> read) {
+            this.read = read;
+            pending = Task.Run(read);
+        }
+        public bool Initializing { get { return captured < 0; } }
+        public T Sample(int interval) {
+            long now = age.ElapsedMilliseconds;
+            if (pending != null && pending.IsCompleted) {
+                try { latest = pending.GetAwaiter().GetResult(); } catch { latest = null; }
+                captured = started;
+                pending = null;
+            }
+            if (pending == null && now - started >= interval) {
+                started = now;
+                pending = Task.Run(read);
+            }
+            return now - captured <= 6500 ? latest : null;
+        }
+        public void OnStopped(Action release) {
+            if (pending == null || pending.IsCompleted) release();
+            else pending.ContinueWith(t => release());
+        }
+    }
+
     void PowerSample(Map temperatures) {
-        var values = power.Read();
+        var values = energy.Sample(1800);
+        var reading = graphics.Sample(gpuModels == null ? 4000 : gpu.Interval);
+        if (temperatures == null) return;
+        if (values == null) values = new Dictionary<string, double>();
         var watts = new Map();
         CopyNumber(values, "pkg", watts, "package-0");
         CopyNumber(values, "pp0", watts, "core");
         CopyNumber(values, "pp1", watts, "uncore");
         CopyNumber(values, "dram", watts, "dram");
-        if (gpu != null && clock.ElapsedMilliseconds >= nextGpu) {
-            nextGpu = clock.ElapsedMilliseconds + gpu.Interval;
-            try { graphics = gpu.Read(); } catch { graphics = null; }
-        }
-        if (graphics != null) {
-            if (!Double.IsNaN(graphics.Watts)) watts["gpu"] = Math.Round(graphics.Watts, 2);
-            if (!Double.IsNaN(graphics.Temperature)) temperatures["gpu"] = graphics.Temperature;
+        if (gpuModels != null) machine["graphics"] = new[] {gpuModels};
+        if (reading != null) {
+            if (!Double.IsNaN(reading.Watts)) watts["gpu"] = Math.Round(reading.Watts, 2);
+            if (!Double.IsNaN(reading.Temperature)) temperatures["gpu"] = reading.Temperature;
         }
         sample["power_W"] = watts;
         if (values.ContainsKey("ac")) sample["ac_online"] = values["ac"] == 1;
@@ -176,6 +240,7 @@ sealed class Bridge : IDisposable {
         CopyNumber(values, "watts", battery, "power_W");
         sample["batteries"] = new Map {{"BAT0", battery}};
     }
+#endif
 
     Map Fans(int[] values, string[] targets) {
         var fans = new Map();
@@ -204,7 +269,14 @@ sealed class Bridge : IDisposable {
 
     void Poll() {
         long now = clock.ElapsedMilliseconds;
-        if (now < nextPoll) return;
+        if (now < nextPoll) {
+#if !CHECK
+            // Collect completed work between firmware polls. A slow or
+            // unavailable Dell port must not stall the other sources.
+            PowerSample(null);
+#endif
+            return;
+        }
         nextPoll = now + 1800;
         if (guard == null) {
             try {
@@ -248,6 +320,8 @@ sealed class Bridge : IDisposable {
         };
 #if !CHECK
         PowerSample(temps);
+        if (now < 4000 && (energy.Initializing || graphics.Initializing))
+            nextPoll = Math.Min(nextPoll, now + 800);
 #endif
     }
 
@@ -259,6 +333,7 @@ sealed class Bridge : IDisposable {
         var data = parts[0].Split(',').Select(Int32.Parse).ToArray();
         if (data.Length != 46 || parts.Length != 2) throw new InvalidDataException("Invalid guard sample.");
         readings = data;
+        adapter = data[43];
         lastFrame = clock.ElapsedMilliseconds;
         active = new Map {
             {"sampled_ms", lastFrame}, {"full", data[45] != 0}, {"temperatures_C", Temperatures()},
@@ -289,6 +364,7 @@ sealed class Bridge : IDisposable {
                     failure = L.Get(restoreFailed ? "RestoreUnconfirmed" : "ControlFailed");
                 active.Clear();
                 nextPoll = nextAdapter = 0;
+                adapter = 0;
                 return;
             }
             line = guard.StandardOutput.ReadLineAsync();
@@ -318,6 +394,7 @@ sealed class Bridge : IDisposable {
         guard.StandardInput.WriteLine("beat");
         Drain(true, false);
         duration = plan.seconds;
+        curveActive = plan.curve;
     }
 
     void Stop() {
@@ -383,6 +460,7 @@ sealed class Bridge : IDisposable {
                 guard.StandardInput.WriteLine("plan " + update);
                 Drain(true, false);
                 duration = update.seconds;
+                curveActive = update.curve;
             } else if (method == "Profile") {
                 int mode = Array.IndexOf(profiles, (string)plan["mode"]);
                 if (mode < 0) throw new IOException(L.Get("ProfileDisallowed"));
@@ -401,6 +479,8 @@ sealed class Bridge : IDisposable {
             {"active", guard != null}, {"version", 4}, {"restore_failed", restoreFailed},
             {"duration_s", duration}, {"tables", Tables()}, {"error", failure != ""}, {"message", failure}
         };
+        if (guard != null && !curveActive && active.ContainsKey("full"))
+            state["fixed_max"] = active["full"];
         if (guard == null && readings != null) state["passive"] = Fans(readings, null);
         if (adapter > 0) state["adapter_W"] = adapter;
         return state;
@@ -408,7 +488,9 @@ sealed class Bridge : IDisposable {
     public void Dispose() {
         try { Stop(); } finally {
             if (port != null) port.Dispose();
-            if (gpu != null) gpu.Dispose();
+#if !CHECK
+            graphics.OnStopped(() => { if (gpu != null) gpu.Dispose(); });
+#endif
         }
     }
 }

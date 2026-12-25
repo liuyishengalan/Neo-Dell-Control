@@ -377,4 +377,19 @@
   <text id="ListSeparator">、</text>
   <text id="LevelFormat">檔位 {0}</text>
   <text id="HeatAlertMessage">溫度超過 {0} °C 已持續 {1} 秒，目前 {2} °C。請檢查風扇設定。</text>
+  <text id="ThermalCutoff">溫度達到 90 °C，已停止接管。</text>
+  <text id="CutoffHint">溫度達到 90 °C 時要求恢復 BIOS 自動調速。</text>
+  <text id="MaximumActive">所有風扇均已設為最高轉速。</text>
+  <text id="Connected">已連線</text>
+  <text id="WindowsMonitorOnly">僅監測。請檢查系統管理員權限及 Dell WMI 介面。</text>
+  <text id="NoFanSensors">未偵測到風扇感測器。</text>
+  <text id="ExitRestoresBios">結束時要求恢復 BIOS 自動調速。</text>
+  <text id="ReadLevels">讀取韌體檔位</text>
+  <text id="SavePreset">儲存預設</text>
+  <text id="LoadPreset">載入預設</text>
+  <text id="KeepTimer">套用新目標並保留目前的計時設定？</text>
+  <text id="ChangeTimer">套用新目標並變更計時設定？</text>
+  <text id="StartControl">開始接管風扇？</text>
+  <text id="ConfirmAction">確認</text>
+  <text id="HeatRange">範圍 1–88 °C。溫度須超過閾值且低於 90 °C 才會發出提醒。</text>
 </resources>

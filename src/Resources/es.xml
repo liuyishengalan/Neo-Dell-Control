@@ -377,4 +377,19 @@ ID del adaptador   </text>
   <text id="ListSeparator">, </text>
   <text id="LevelFormat">Nivel {0}</text>
   <text id="HeatAlertMessage">Más de {0} °C durante {1} s. Ahora {2} °C. Revise la ventilación.</text>
+  <text id="ThermalCutoff">Se alcanzaron 90 °C. Control detenido.</text>
+  <text id="CutoffHint">A 90 °C, el BIOS recupera el control.</text>
+  <text id="MaximumActive">Todos los ventiladores están al máximo.</text>
+  <text id="Connected">Conectado</text>
+  <text id="WindowsMonitorOnly">Solo supervisión. Compruebe los permisos de administrador y Dell WMI.</text>
+  <text id="NoFanSensors">No se detectaron ventiladores.</text>
+  <text id="ExitRestoresBios">Al salir se solicita el control del BIOS.</text>
+  <text id="ReadLevels">Leer niveles del BIOS</text>
+  <text id="SavePreset">Guardar ajuste</text>
+  <text id="LoadPreset">Cargar ajuste</text>
+  <text id="KeepTimer">¿Aplicar sin cambiar el temporizador?</text>
+  <text id="ChangeTimer">¿Aplicar y cambiar el temporizador?</text>
+  <text id="StartControl">¿Iniciar el control de ventiladores?</text>
+  <text id="ConfirmAction">Confirmar</text>
+  <text id="HeatRange">De 1 a 88 °C. La temperatura debe superar el umbral y ser inferior a 90 °C.</text>
 </resources>

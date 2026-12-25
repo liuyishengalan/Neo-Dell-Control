@@ -36,16 +36,39 @@ class WindowsTransport final : public Transport {
   QProcess worker;
   QQueue<QString> requests;
   QTimer timeout;
-  bool failed = false;
+  bool failed = false, retried = false, mayControl = false;
+  void launch() {
+    failed = false;
+    worker.start(QCoreApplication::applicationDirPath() +
+                     "/DellControlBridge.exe",
+                 QStringList{});
+  }
   void fail(QString error) {
     if (failed)
       return;
     failed = true;
     timeout.stop();
     worker.closeWriteChannel();
+    // A fresh bridge cannot confirm recovery for a previous guard. Retry
+    // only idle monitoring, once per outage, and never replay requests.
+    const bool retry = !mayControl && !retried &&
+                       worker.error() != QProcess::FailedToStart;
+    if (retry) {
+      retried = true;
+      error = "SensorTimeout";
+      QTimer::singleShot(2000, this, [this] {
+        if (worker.state() == QProcess::NotRunning)
+          launch();
+        else {
+          connect(&worker, &QProcess::finished, this, &WindowsTransport::launch,
+                  Qt::ConnectionType(Qt::SingleShotConnection | Qt::QueuedConnection));
+          worker.kill();
+        }
+      });
+    }
+    emit disconnected(error);
     while (!requests.isEmpty())
       emit reply(requests.dequeue(), {}, error);
-    emit disconnected(error);
   }
 
 public:
@@ -69,10 +92,16 @@ public:
         else
           timeout.start();
         auto data = response.value("sample").toMap();
-        if (!data.isEmpty())
+        const auto result = response.value("result").toMap();
+        if (result.contains("active") && result.contains("restore_failed"))
+          mayControl = result.value("active").toBool() ||
+                       result.value("restore_failed").toBool() ||
+                       requests.contains("Start") || requests.contains("Auto");
+        if (!data.isEmpty()) {
+          retried = false;
           emit sample(data);
-        emit reply(method, response.value("result").toMap(),
-                   response.value("error").toString());
+        }
+        emit reply(method, result, response.value("error").toString());
       }
     });
     connect(&worker, &QProcess::errorOccurred, this,
@@ -80,9 +109,7 @@ public:
     connect(&worker, &QProcess::finished, this, [this] {
       fail("Windows hardware monitor stopped. Restart Dell Control.");
     });
-    worker.start(QCoreApplication::applicationDirPath() +
-                     "/DellControlBridge.exe",
-                 QStringList{});
+    launch();
   }
   void send(const QString &method, const QVariantMap &plan) override {
     if (failed) {
@@ -92,6 +119,8 @@ public:
     QVariantMap request{{"method", method}, {"plan", plan}};
     if (requests.isEmpty())
       timeout.start();
+    if (method == "Start" || method == "Auto")
+      mayControl = true;
     requests.enqueue(method);
     if (worker.write(
             QJsonDocument::fromVariant(request).toJson(QJsonDocument::Compact) +

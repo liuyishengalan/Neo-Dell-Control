@@ -577,6 +577,10 @@ static class Guard {
                     var thirdCheck=new int[ids.Length];
                     var order=p.Order();
                     double end=Deadline(0,p.seconds);
+#if QT_BRIDGE
+                    long nextAdapter=0;
+                    int adapterWatts=0;
+#endif
                     while(Alive()&&timer.Elapsed.TotalSeconds<end){
                         string command=Interlocked.Exchange(ref pending,null),reply=null;
                         bool reassert=false;
@@ -606,7 +610,11 @@ static class Guard {
                         var sample=port.Sample();
                         var peak=p.Check(sample);
 #if QT_BRIDGE
-                        if(peak>=90)throw new IOException("Temperature reached 90 C. Stopping fan control.");
+                        // Only a fixed maximum target on every fan can bypass the
+                        // reduced-speed cutoff. Curves always retain the cutoff.
+                        if(peak>=90 && (p.curve || !Enumerable.Range(0,ids.Length).All(i=>
+                            p.IsRpm(i)?p.Target(i)==port.layout.MaxRpm(ids[i]):p.levels[i]==port.layout.Top(ids[i]))))
+                            throw new IOException(L.Get("ThermalCutoff"));
 #endif
                         if(!Alive()||timer.Elapsed.TotalSeconds>=end)break;
                         if(!taken||reassert){taken=true;port.Take();}
@@ -653,15 +661,23 @@ static class Guard {
                             }
                         }
                         if(!Alive()||timer.Elapsed.TotalSeconds>=end)break;
+#if QT_BRIDGE
+                        // During control only this process may issue LegacyDiags calls.
+                        if(timer.ElapsedMilliseconds>=nextAdapter){
+                            nextAdapter=timer.ElapsedMilliseconds+10000;
+                            adapterWatts=port.ReadAdapter().Watts;
+                        }
+#endif
                         if(reply!=null)Console.WriteLine(reply);
                         int left=p.seconds==0?-1:(int)Math.Ceiling(end-timer.Elapsed.TotalSeconds);
                         // A previous tray UI may still launch the helper after an in-place update.
-                        string sampleLine=String.Join(",",sample)+","+left+",0,"+limited;
 #if QT_BRIDGE
+                        string sampleLine=String.Join(",",sample)+","+left+","+adapterWatts+","+limited;
                         // Report the effective targets after hysteresis and RPM pacing.
                         var goals=Enumerable.Range(0,ids.Length).Select(i=>feedback[i]==null?"s"+last[i]:"r"+feedback[i].Target);
                         Console.WriteLine(sampleLine+","+(full?1:0)+"|"+String.Join(",",goals));
 #else
+                        string sampleLine=String.Join(",",sample)+","+left+",0,"+limited;
                         Console.WriteLine(args[0]=="--guard-v2"?sampleLine+","+(full?1:0):sampleLine);
 #endif
                         stop.WaitOne(1000);

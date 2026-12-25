@@ -108,7 +108,11 @@ ApplicationWindow {
     readonly property bool online: s.active !== undefined
     readonly property bool running: !!s.active
     readonly property bool modern: s.version >= 3
-    readonly property bool ready: modern && !s.restore_failed && !!d.module && fans.length > 0 && fans.every(k => levels(k).length >= 2)
+    // Never treat a missing monitor channel as an implicit Hold request.
+    readonly property bool ready: online && modern && !s.restore_failed && !!d.module && editorLayout === layoutKey &&
+                                  fans.length > 0 && fans.length === Object.keys(backend.tables).length &&
+                                  fans.every(k => d.fans?.[k]?.rpm != null && levels(k).length >= 2)
+    readonly property var adapterWatts: d.ac_online === false ? undefined : s.adapter_W
     readonly property var profiles: ["balanced", "cool", "quiet", "performance"]
     readonly property var modeNames: [root.words.Optimized, root.words.Cool, root.words.Quiet, root.words.UltraPerformance]
     readonly property var powerNames: [root.words.CpuPackage, root.words.Cores, root.words.Uncore, root.words.Memory, root.words.Battery, "GPU"]
@@ -116,6 +120,12 @@ ApplicationWindow {
     readonly property var powers: [watts["package-0"], watts.core, watts.uncore, watts.dram, battery.power_W, watts.gpu ?? watts.nvidia ?? watts.amdgpu ?? watts.nouveau]
     property var history: []
     property int sensor: 0
+    property string sensorKey: ""
+    onSensorChanged: sensorKey = sensors[sensor] || ""
+    onSensorsChanged: {
+        sensor = Math.max(0, sensors.indexOf(sensorKey));
+        sensorKey = sensors[sensor] || "";
+    }
     property int powerIndex: 0
     property var alternates: ({})
     property int selected: 0
@@ -156,7 +166,7 @@ ApplicationWindow {
         }
     }
     property bool curve: false
-    property bool timed: true
+    property bool timed: !windows
     property int seconds: 30
     property var manual: ({})
     property var otherTargets: ({})
@@ -170,6 +180,8 @@ ApplicationWindow {
     onVisibilityChanged: if (root.visibility === Window.Minimized)
         showTag = false
     onPageChanged: showTag = false
+    onActiveChanged: if (!active)
+        showTag = false
     property double hotSince: -1
     property double lastReading: -1
     function resetAlert() {
@@ -198,6 +210,8 @@ ApplicationWindow {
         }
     }
     property bool wasActive: false
+    property bool pendingRecovery: false
+    readonly property bool unconfirmed: !!s.restore_failed || (!online && pendingRecovery)
     property bool awaitingControlResult: false
     property bool warned: false
     property string alertText: ""
@@ -205,8 +219,28 @@ ApplicationWindow {
     readonly property var current: maps[key] || preset(key, 4)
     readonly property bool stepped: current.mode === 3
     readonly property var actual: s.fans?.[key.slice(3)]?.rpm ?? d.fans?.[key]?.rpm
-    readonly property string statusText: s.restore_failed ? words.RestoreUnconfirmed : running ? (s.remaining_s == null ? root.words.Continuous : words.TimeLeft + Math.ceil(s.remaining_s) + " s") : root.words.BiosAuto
-    readonly property string notice: (s.restore_failed ? words.RestoreWarning : "") || backend.error || alertText || (s.error ? serviceNotice() : "") || (windows && (!d.module || !online) ? "Monitoring only. Check the Dell WMI interface and administrator access." : !d.module ? "Monitoring only. Load dell_fan.ko for control." : !online ? "Start dell-control.service to control fans." : s.version < 4 ? "Update and restart dell-control.service for all controls." : !ready ? "Read firmware levels to enable control." : running ? "Monitoring all fans. BIOS recovery at 90°C." : "Control is independent of the thermal profile.")
+    readonly property bool initializing: !!d.initializing && !online && !backend.error && !unconfirmed
+    readonly property string statusText: initializing ? words.Sampling : unconfirmed ? words.RestoreUnconfirmed : !online ? words.Disconnected :
+                                         running ? (s.remaining_s == null ? words.Continuous : words.TimeLeft + Math.ceil(s.remaining_s) + " s") : words.NotControlled
+    readonly property string notice: {
+        if (initializing)
+            return words.Waiting + "…";
+        if (unconfirmed)
+            return online ? words.RestoreWarning : words.ControllerDisconnected;
+        if (backend.error || alertText || s.error)
+            return backend.error || alertText || serviceNotice() || words.ControlFailed;
+        if (windows && (!d.module || !online))
+            return words.WindowsMonitorOnly;
+        if (!d.module)
+            return "Monitoring only. Load dell_fan.ko for control.";
+        if (!online)
+            return "Start dell-control.service to control fans.";
+        if (s.version < 4)
+            return "Update and restart dell-control.service for all controls.";
+        if (!ready)
+            return words.IncompleteFanData;
+        return running ? (windows && s.fixed_max ? words.MaximumActive : words.CutoffHint) : words.ProfileSwitchHint;
+    }
     Settings {
         id: saved
         property bool animations: true
@@ -219,6 +253,8 @@ ApplicationWindow {
         onAlertChanged: root.resetAlert()
         onThresholdChanged: root.resetAlert()
         onDelayChanged: root.resetAlert()
+        // Samples are integer degrees, strictly above the threshold and below 90.
+        Component.onCompleted: threshold = Math.max(1, Math.min(88, threshold))
         property int threshold: 80
         property int delay: 10
     }
@@ -366,8 +402,12 @@ ApplicationWindow {
         let result = /level fan=(\d+) value=(\d+)/.exec(s.message || "");
         return result ? words.StageRejectedHint.replace("{0}", result[1]).replace("{1}", result[2]) : s.message;
     }
+    property string editorLayout: ""
     function resetPlans() {
-        root.manual = ({});
+        if (!Object.keys(backend.tables).length || editorLayout === layoutKey)
+            return;
+        editorLayout = layoutKey;
+        history = [];
         root.otherTargets = ({});
         root.alternates = ({});
         let a = {}, defaults = {};
@@ -412,12 +452,13 @@ ApplicationWindow {
             return;
         submitted = plan;
         confirm.updateOnly = running;
+        confirm.reviewedLayout = layoutKey;
         confirm.open();
     }
     function exitApp() {
         if (backend.busy)
             return;
-        if (s.restore_failed) {
+        if (unconfirmed) {
             root.show();
             exitWarning.open();
             return;
@@ -432,7 +473,7 @@ ApplicationWindow {
         if (backend.trayAvailable) {
             evt.accepted = false;
             hide();
-        } else if (running || s.restore_failed) {
+        } else if (running || unconfirmed) {
             evt.accepted = false;
             exitApp();
         }
@@ -448,6 +489,36 @@ ApplicationWindow {
             entry[k] = root.s.fans?.[k.slice(3)]?.rpm ?? root.d.fans?.[k]?.rpm;
         root.history = root.history.concat([entry]).slice(-61);
     }
+    property string fanDevice: ""
+    property var knownFans: []
+    function refreshFans() {
+        // Keep firmware channels visible and edits intact across temporary sample loss.
+        let deviceKey = JSON.stringify([d.model, d.bios]);
+        if (d.model && fanDevice !== deviceKey) {
+            fanDevice = deviceKey;
+            knownFans = [];
+            history = [];
+        }
+        let ids = Object.keys(d.fans || {});
+        // A Windows controller may reconnect with only a subset of the original
+        // firmware tables. Do not silently lower the number of expected fans.
+        if (windows && d.model) {
+            for (let id of Object.keys(backend.tables))
+                if (!knownFans.includes(id))
+                    knownFans.push(id);
+        }
+        for (let id of windows && d.model ? knownFans : Object.keys(backend.tables))
+            if (!ids.includes("fan" + id))
+                ids.push("fan" + id);
+        ids.sort((a, b) => Number(a.slice(3)) - Number(b.slice(3)));
+        if (ids.join(",") !== fans.join(",")) {
+            fanPage = 0;
+            selected = 0;
+            fans = ids;
+        }
+        if ((d.model || d.module) && knownFans.every(id => !!backend.tables[id]))
+            resetPlans();
+    }
     Connections {
         target: root.backend
         function onSampled() {
@@ -459,21 +530,7 @@ ApplicationWindow {
                     saved.until = "";
                 }
             }
-            // Keep delegates alive while the user drags a slider or edits RPM.
-            let ids = Object.keys(root.backend.data.fans || {}).sort((a, b) => Number(a.slice(3)) - Number(b.slice(3)));
-            if (ids.join(",") !== root.fans.join(",")) {
-                root.fanPage = 0;
-                root.selected = 0;
-                root.fans = ids;
-                if (Object.keys(root.backend.tables).length)
-                    root.resetPlans();
-                else {
-                    root.manual = {};
-                    root.otherTargets = {};
-                    root.maps = {};
-                }
-                root.history = [];
-            }
+            root.refreshFans();
             if (!root.running || !root.s.sampled_ms)
                 root.appendSample();
         }
@@ -484,12 +541,14 @@ ApplicationWindow {
             importDialog.openFailed = openBrowser && !root.openSupport();
         }
         function onDiscovered() {
-            root.resetPlans();
+            root.refreshFans();
         }
         function onCopyReady() {
             root.backend.copy(root.report());
         }
         function onUpdated() {
+            if (root.online && !root.backend.busy)
+                root.pendingRecovery = root.running || !!root.s.restore_failed;
             if (root.running && root.s.sampled_ms && root.chartStamp !== root.s.sampled_ms) {
                 root.chartStamp = root.s.sampled_ms;
                 root.appendSample();
@@ -504,13 +563,13 @@ ApplicationWindow {
                     levelRefusal.open();
                 }
                 if (!root.visible && !root.quitting)
-                    root.backend.alert(fan ? levelRefusal.explanation : root.s.message || root.notice);
+                    root.backend.alert(root.unconfirmed ? root.notice : fan ? levelRefusal.explanation : root.s.message || root.notice);
             }
             if (!root.backend.busy)
                 root.awaitingControlResult = false;
             root.wasActive = root.running;
             if (root.quitting && !root.backend.busy) {
-                if (!root.online || root.backend.error || root.s.error) {
+                if (!root.online || root.unconfirmed || root.backend.error || root.s.error) {
                     root.quitting = false;
                     root.show();
                 } else if (!root.running)
@@ -549,6 +608,16 @@ ApplicationWindow {
         }
     }
     component AppDialog: Dialog {
+        // Qt's default labels follow the OS, not the selected app language.
+        property string acceptLabel: root.words.ConfirmAction
+        onAboutToShow: {
+            for (let [role, label] of [[Dialog.Ok, acceptLabel], [Dialog.Cancel, root.words.Cancel],
+                                       [Dialog.Save, root.words.Save], [Dialog.Close, root.words.Close]]) {
+                let button = standardButton(role);
+                if (button)
+                    button.text = label;
+            }
+        }
         enter: PopupEnter {}
         exit: PopupExit {}
     }
@@ -784,7 +853,15 @@ ApplicationWindow {
             width: height * 1.33
             fillMode: Image.PreserveAspectFit
             cache: false
-            source: root.device.photo || ((root.d.model || "").includes("Pro Max") ? "qrc:/promax.png" : (root.d.model || "").includes("XPS") ? "qrc:/xps.png" : "")
+            source: root.device.photo || ""
+            Image {
+                anchors.fill: parent
+                visible: laptop.status !== Image.Ready
+                source: visible ? "laptop-placeholder.png" : ""
+                sourceSize.width: 720
+                fillMode: Image.PreserveAspectFit
+                mipmap: true
+            }
         }
         Column {
             x: 25
@@ -810,7 +887,7 @@ ApplicationWindow {
                 }
             }
             Txt {
-                text: root.shown(root.d.machine?.cpu).replace(/\((?:TM|R)\)/g, "") + "    /    " + root.shown(root.d.machine?.memory_GiB, " GiB usable RAM")
+                text: root.shown(root.d.machine?.cpu).replace(/\((?:TM|R)\)/g, "") + "    /    " + root.shown(root.d.machine?.memory_GiB, root.windows ? root.words.MemorySuffix : " GiB " + root.words.Memory)
                 width: parent.width
             }
             Hint {
@@ -887,14 +964,14 @@ ApplicationWindow {
             }
             Hint {
                 visible: !root.fans.length
-                text: "No fan sensors detected."
+                text: root.words.NoFanSensors
             }
             Repeater {
                 model: root.pageFans
                 delegate: RowLayout {
                     required property int index
                     required property string modelData
-                    property var f: root.d.fans[modelData]
+                    property var f: root.d.fans?.[modelData]
                     property var target: root.s.fans?.[modelData.slice(3)] ?? root.s.passive?.[modelData.slice(3)]
                     Layout.fillHeight: true
                     Layout.fillWidth: true
@@ -1000,7 +1077,7 @@ ApplicationWindow {
                 }
                 Space {}
                 Hint {
-                    text: stat.idx === 2 ? (root.d.ac_online ? (root.s.adapter_W ? "Adapter " + root.s.adapter_W + " W" : "AC online") : root.words.OnBattery) : ""
+                    text: stat.idx === 2 ? (root.d.ac_online ? (root.adapterWatts ? root.words.Adapter + " " + root.adapterWatts + " W" : root.words.PluggedIn) : root.words.OnBattery) : ""
                 }
                 Glyph {
                     kind: "next"
@@ -1060,7 +1137,7 @@ ApplicationWindow {
             }
             Hint {
                 visible: stat.idx === 2
-                text: root.shown(root.battery.power_W, " W") + "    ·    Health " + root.shown(root.battery.health_pct, "%")
+                text: root.shown(root.battery.power_W, " W") + root.words.HealthSuffix + root.shown(root.battery.health_pct, "%")
                 Layout.fillWidth: true
             }
         }
@@ -1581,7 +1658,9 @@ ApplicationWindow {
                 }
                 AlertNumber {
                     amount: saved.threshold
-                    maximum: 126
+                    maximum: 88
+                    ToolTip.visible: hovered || activeFocus
+                    ToolTip.text: root.words.HeatRange
                     Accessible.name: root.words.PeakAbove
                     onCommit: number => saved.threshold = number
                 }
@@ -1618,7 +1697,7 @@ ApplicationWindow {
             Rule {}
             RowLayout {
                 Hint {
-                    text: root.backend.trayAvailable ? root.words.TrayHint : "Closing the app requests BIOS control."
+                    text: root.backend.trayAvailable ? root.words.TrayHint : root.words.ExitRestoresBios
                     Layout.fillWidth: true
                     wrapMode: Text.Wrap
                 }
@@ -1660,7 +1739,7 @@ ApplicationWindow {
                 }
                 Space {}
                 Hint {
-                    text: batteryPage ? (root.words[root.battery.status] || (root.d.ac_online ? root.words.PluggedIn : root.shown(root.battery.status))) : root.platformName + " sensors"
+                    text: batteryPage ? (root.words[root.battery.status] || (root.d.ac_online ? root.words.PluggedIn : root.shown(root.battery.status))) : root.platformName
                     color: root.green
                 }
             }
@@ -1671,13 +1750,13 @@ ApplicationWindow {
                     required property int index
                     label: modelData
                     Layout.fillHeight: true
-                    value: batteryPage ? [root.shown(root.battery.now_Wh, " Wh") + "    " + root.shown(root.battery.percent, "%"), root.shown(root.battery.voltage_V, " V"), root.battery.cycles, root.shown(root.battery.health_pct, "%"), root.shown(root.battery.full_Wh, " Wh"), root.shown(root.battery.full_design_Wh, " Wh")][index] : root.shown(index === 4 ? root.s.adapter_W : index === 5 ? root.battery.power_W : root.powers[index], " W")
+                    value: batteryPage ? [root.shown(root.battery.now_Wh, " Wh") + "    " + root.shown(root.battery.percent, "%"), root.shown(root.battery.voltage_V, " V"), root.battery.cycles, root.shown(root.battery.health_pct, "%"), root.shown(root.battery.full_Wh, " Wh"), root.shown(root.battery.full_design_Wh, " Wh")][index] : root.shown(index === 4 ? root.adapterWatts : index === 5 ? root.battery.power_W : root.powers[index], " W")
                     tone: batteryPage && index === 3 ? root.green : !batteryPage && index >= 4 ? root.green : !batteryPage && index === 0 ? root.violet : root.ink
                 }
             }
             Rule {}
             Hint {
-                text: batteryPage ? "Energy estimates use the battery design voltage." : root.words.PowerHint
+                text: batteryPage ? root.words.BatteryHealthHint : root.words.PowerHint
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
             }
@@ -1923,12 +2002,12 @@ ApplicationWindow {
                         }
                         y: parent.height
                         MenuItem {
-                            text: "Read firmware levels"
+                            text: root.words.ReadLevels
                             enabled: root.s.version >= 4 && !!root.d.module && !root.running && !backend.busy
                             onTriggered: backend.probe()
                         }
                         MenuItem {
-                            text: "Save preset"
+                            text: root.words.SavePreset
                             enabled: root.ready
                             onTriggered: {
                                 saved.preset = JSON.stringify({
@@ -1943,7 +2022,7 @@ ApplicationWindow {
                             }
                         }
                         MenuItem {
-                            text: "Load preset"
+                            text: root.words.LoadPreset
                             enabled: root.ready && saved.layoutKey === root.layoutKey && saved.preset.includes('"manual"')
                             onTriggered: {
                                 let p = JSON.parse(saved.preset);
@@ -2315,14 +2394,14 @@ ApplicationWindow {
                     width: 8
                     height: 8
                     radius: 4
-                    color: backend.error || s.error || alertText ? "#dc6435" : online ? root.green : root.muted
+                    color: unconfirmed || backend.error || s.error || alertText ? "#dc6435" : online ? root.green : root.muted
                 }
                 Hint {
-                    text: backend.busy ? "Waiting for authorization or firmware…" : root.notice
+                    text: backend.busy ? root.words.Waiting + "…" : root.notice
                     Layout.fillWidth: true
                 }
                 Hint {
-                    text: root.online ? "Connected" : "Service offline"
+                    text: root.initializing ? root.words.Sampling : root.online ? root.words.Connected : root.words.Disconnected
                 }
             }
         }
@@ -2363,11 +2442,16 @@ ApplicationWindow {
     }
     AppDialog {
         id: confirm
+        acceptLabel: root.running ? root.words.Apply : root.words.Start
         property bool updateOnly: false
+        property string reviewedLayout: ""
+        readonly property bool valid: root.ready && reviewedLayout === root.layoutKey && updateOnly === root.running
+        onValidChanged: if (visible && !valid)
+            reject()
         anchors.centerIn: parent
         width: 610
         modal: true
-        title: root.running ? (root.s.duration_s === root.submitted.seconds ? "Apply targets and keep the timer?" : "Apply targets and change the timer?") : "Start fan control?"
+        title: root.running ? (root.s.duration_s === root.submitted.seconds ? root.words.KeepTimer : root.words.ChangeTimer) : root.words.StartControl
         standardButtons: Dialog.Ok | Dialog.Cancel
         contentItem: ScrollView {
             id: reviewScroll
@@ -2382,8 +2466,9 @@ ApplicationWindow {
                 text: root.reviewText()
             }
         }
-        onAccepted: if (confirm.updateOnly === root.running) {
+        onAccepted: if (confirm.valid && !root.backend.busy) {
             root.awaitingControlResult = true;
+            root.pendingRecovery = true;
             if (root.running)
                 backend.apply(root.submitted);
             else
