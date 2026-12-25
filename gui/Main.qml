@@ -112,7 +112,7 @@ ApplicationWindow {
     readonly property bool ready: online && modern && !s.restore_failed && !!d.module && editorLayout === layoutKey &&
                                   fans.length > 0 && fans.length === Object.keys(backend.tables).length &&
                                   fans.every(k => d.fans?.[k]?.rpm != null && levels(k).length >= 2)
-    readonly property var adapterWatts: d.ac_online === false ? undefined : s.adapter_W
+    readonly property var adapterWatts: d.ac_online === false || d.ac_online === 0 ? undefined : s.adapter_W
     readonly property var profiles: ["balanced", "cool", "quiet", "performance"]
     readonly property var modeNames: [root.words.Optimized, root.words.Cool, root.words.Quiet, root.words.UltraPerformance]
     readonly property var powerNames: [root.words.CpuPackage, root.words.Cores, root.words.Uncore, root.words.Memory, root.words.Battery, "GPU"]
@@ -239,7 +239,11 @@ ApplicationWindow {
             return "Update and restart dell-control.service for all controls.";
         if (!ready)
             return words.IncompleteFanData;
-        return running ? (windows && s.fixed_max ? words.MaximumActive : words.CutoffHint) : words.ProfileSwitchHint;
+        if (!running)
+            return words.ProfileSwitchHint;
+        if (s.fixed_max)
+            return windows ? words.MaximumActive : words.MaximumActive + " " + words.CutoffHint;
+        return words.CutoffHint;
     }
     Settings {
         id: saved
@@ -316,12 +320,11 @@ ApplicationWindow {
         maps = a;
     }
     function syncWarranty() {
-        if (backend.webView2)
-            backend.syncDevice("embedded");
-        else
-            syncDialog.open();
+        backend.syncDevice("embedded");
     }
     function openSupport() {
+        if (!backend.webView2)
+            return Qt.openUrlExternally("https://www.dell.com/support/home/en-us");
         return Qt.openUrlExternally("https://www.dell.com/support/home/" + (backend.serviceTag ? "en-us/product-support/servicetag/" + backend.serviceTag + "/overview" : ""));
     }
     function switchTargetMode(k, custom) {
@@ -399,6 +402,8 @@ ApplicationWindow {
         return words.ManualModeHint;
     }
     function serviceNotice() {
+        if (s.message === "Temperature reached 90 C")
+            return words.ThermalCutoff;
         let result = /level fan=(\d+) value=(\d+)/.exec(s.message || "");
         return result ? words.StageRejectedHint.replace("{0}", result[1]).replace("{1}", result[2]) : s.message;
     }
@@ -500,14 +505,11 @@ ApplicationWindow {
             history = [];
         }
         let ids = Object.keys(d.fans || {});
-        // A Windows controller may reconnect with only a subset of the original
-        // firmware tables. Do not silently lower the number of expected fans.
-        if (windows && d.model) {
-            for (let id of Object.keys(backend.tables))
-                if (!knownFans.includes(id))
-                    knownFans.push(id);
-        }
-        for (let id of windows && d.model ? knownFans : Object.keys(backend.tables))
+        // Both the monitor and controller can lose the same channel on reconnect.
+        for (let id of Object.keys(backend.tables))
+            if (!knownFans.includes(id))
+                knownFans.push(id);
+        for (let id of knownFans)
             if (!ids.includes("fan" + id))
                 ids.push("fan" + id);
         ids.sort((a, b) => Number(a.slice(3)) - Number(b.slice(3)));
@@ -563,7 +565,7 @@ ApplicationWindow {
                     levelRefusal.open();
                 }
                 if (!root.visible && !root.quitting)
-                    root.backend.alert(root.unconfirmed ? root.notice : fan ? levelRefusal.explanation : root.s.message || root.notice);
+                    root.backend.alert(root.unconfirmed ? root.notice : fan ? levelRefusal.explanation : root.serviceNotice() || root.notice);
             }
             if (!root.backend.busy)
                 root.awaitingControlResult = false;
@@ -2321,6 +2323,8 @@ ApplicationWindow {
                                     text: backend.syncing ? root.words.Syncing : root.words.SyncWithDell
                                     primary: true
                                     enabled: root.modern && !root.running && !backend.busy && !backend.syncing
+                                    ToolTip.visible: hovered
+                                    ToolTip.text: root.words.SyncPrivacy
                                     onClicked: root.syncWarranty()
                                 }
                             }
@@ -2338,7 +2342,7 @@ ApplicationWindow {
                             }
                             Metric {
                                 label: root.words.Source
-                                value: root.device.plan ? (root.device.source === "Dell Support" ? root.words.OpenDellSupport : root.device.source === "Imported text" ? "Imported text" : root.words.ManuallyVerified) + "  ·  " + root.device.checked : "—"
+                                value: root.device.plan ? (root.device.source === "Dell Support" ? root.words.DellSupport : root.device.source === "Imported text" ? root.words.ImportedText : root.words.ManuallyVerified) + "  ·  " + root.device.checked : "—"
                             }
                             Rule {}
                             RowLayout {
@@ -2352,7 +2356,7 @@ ApplicationWindow {
                                     enabled: !backend.syncing && !backend.busy
                                     glyph: "copy"
                                     link: true
-                                    text: "Import from browser"
+                                    text: root.words.ImportBrowser
                                     onClicked: backend.syncDevice("paste")
                                 }
                             }
@@ -2528,45 +2532,8 @@ ApplicationWindow {
         }
     }
     AppDialog {
-        id: syncDialog
-        title: root.words.SyncWithDell
-        anchors.centerIn: parent
-        modal: true
-        width: 530
-        function start(mode) {
-            close();
-            root.backend.syncDevice(mode);
-        }
-        contentItem: ColumnLayout {
-            spacing: 14
-            Txt {
-                Layout.fillWidth: true
-                text: "Open this device’s Dell Support page in your default browser. The URL includes your Service Tag. Copy the page and return here to review your coverage."
-                wrapMode: Text.Wrap
-            }
-            RowLayout {
-                Btn {
-                    text: "Use built-in browser"
-                    link: true
-                    onClicked: syncDialog.start("embedded")
-                }
-                Space {}
-                Btn {
-                    text: root.words.Cancel
-                    onClicked: syncDialog.close()
-                }
-                Btn {
-                    suffix: "external"
-                    primary: true
-                    text: "Open browser"
-                    onClicked: syncDialog.start("browser")
-                }
-            }
-        }
-    }
-    AppDialog {
         id: importDialog
-        title: "Import from Dell Support"
+        title: root.words.ImportBrowser
         anchors.centerIn: parent
         width: 555
         modal: true
@@ -2592,20 +2559,20 @@ ApplicationWindow {
                 visible: importDialog.openFailed
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
-                text: "Could not launch the default browser. You can copy the page from an existing tab."
+                text: root.words.BrowserFailed
             }
             Txt {
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
-                text: "Expand warranty details, press Ctrl+A and Ctrl+C in your browser, then press Ctrl+V here. For just the device image, right-click it and choose Copy image."
+                text: root.words.BrowserSteps
             }
             Hint {
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
-                text: importDialog.preview.thumbnail ? "Confirm the image belongs to this device. Your warranty will stay unchanged."
-                      : importDialog.preview.hasImage ? "Save will also download the product image from i.dell.com."
-                      : importDialog.preview.until ? "No unique Dell image found. Save will keep your current image."
-                      : "The page is checked locally. Review the details before saving."
+                text: importDialog.preview.thumbnail ? root.words.ImportPhoto
+                      : importDialog.preview.hasImage ? root.words.ImportDownload
+                      : importDialog.preview.until ? root.words.ImportKeepImage
+                      : root.words.ImportReview
             }
             Rule {}
             Metric {
@@ -2639,8 +2606,13 @@ ApplicationWindow {
             }
             RowLayout {
                 Btn {
+                    suffix: "external"
+                    text: root.words.OpenDellSupport
+                    onClicked: importDialog.openFailed = !root.openSupport()
+                }
+                Btn {
                     glyph: "copy"
-                    text: "Paste from browser"
+                    text: root.words.PasteBrowser
                     primary: !importDialog.ready
                     onClicked: importDialog.paste()
                 }

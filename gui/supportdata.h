@@ -10,7 +10,37 @@ namespace Support {
 using Regex = QRegularExpression;
 
 inline bool validTag(const QString &tag) {
-  return Regex("^[A-Z0-9]{7}$").match(tag).hasMatch();
+  return tag.size() == 7 && Regex("^[A-Z0-9]{7}$").match(tag).hasMatch();
+}
+
+inline QString httpFailure(int status) {
+  switch (status) {
+  case 401:
+  case 407:
+    return "authentication";
+  case 403:
+    return "denied";
+  case 429:
+    return "rateLimit";
+  default:
+    return "network";
+  }
+}
+
+inline QString failureLabel(const QString &error) {
+  if (error == "authentication")
+    return "SupportAuthentication";
+  if (error == "rateLimit")
+    return "SupportRateLimit";
+  if (error == "denied")
+    return "SupportDenied";
+  if (error == "coverage")
+    return "SupportNoDate";
+  if (error == "network" || error == "renderer")
+    return "SupportLoadFailed";
+  if (error == "timeout")
+    return "SupportTimeout";
+  return "SupportClosed";
 }
 
 inline QString key(const QString &tag) {
@@ -99,33 +129,60 @@ inline QVariantMap withCoverage(QVariantMap result, QString body) {
   result["until"] = until;
   return result;
 }
-inline QVariantMap parse(QString tag, QStringList page) {
+inline QVariantMap parse(const QString &tag, const QStringList &page,
+                         const QString &model = {}) {
   if (!validTag(tag) || page.size() < 2)
     return {};
   auto rule = [](QString id) { return patterns()[id].toString(); };
   auto body = page[0].left(80000);
   if (denied(body))
     return {};
+  body.replace(QChar(0x00a0), ' ').remove(QChar(0x200b));
   auto tags = Regex(rule("Tag")).globalMatch(body);
   if (!tags.hasNext())
     return {};
   auto m = tags.next();
   if (m.captured(1).toUpper() != tag)
     return {};
-  auto name =
-      body.left(m.capturedStart()).trimmed().section('\n', -1).trimmed();
-  if (name.size() < 3 || name.size() > 80 || !name.contains(Regex("[0-9]")) ||
-      name.contains(tag, Qt::CaseInsensitive) || !page[1].contains(name))
+  while (tags.hasNext())
+    if (tags.next().captured(1).toUpper() != tag)
+      return {};
+  // The overview sometimes inserts a specifications link before the tag.
+  // Only use a nearby, visible heading that matches this computer.
+  const auto above = body.left(m.capturedStart()).right(480).trimmed().split('\n');
+  const auto headings = page[1].split('\n');
+  QString name;
+  for (auto it = above.crbegin(); it != above.crend(); ++it) {
+    const auto candidate = it->simplified();
+    if (candidate.size() < 3 || candidate.size() > 80 ||
+        !candidate.contains(Regex("[0-9]")) ||
+        candidate.contains(tag, Qt::CaseInsensitive))
+      continue;
+    for (const auto &heading : headings) {
+      if (heading.simplified() == candidate) {
+        if (!model.isEmpty() && !matches(model, candidate))
+          return {};
+        name = candidate;
+        break;
+      }
+    }
+    if (!name.isEmpty())
+      break;
+  }
+  if (name.isEmpty())
     return {};
   QVariantMap result{{"key", key(tag)},
                      {"name", name},
                      {"synced", QDate::currentDate().toString(Qt::ISODate)}};
   for (int i = 2; i < page.size(); ++i) {
-    auto src = photo(QUrl(page[i]));
-    if (!src.isEmpty()) {
-      result["image"] = src;
+    const auto src = photo(QUrl(page[i], QUrl::StrictMode));
+    if (src.isEmpty() || src.contains(tag, Qt::CaseInsensitive))
+      continue;
+    if (result.contains("image") && result["image"] != src) {
+      result.remove("image");
       break;
     }
+    result["image"] = src;
   }
   return withCoverage(result, body);
 }

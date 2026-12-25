@@ -9,6 +9,7 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QJsonDocument>
+#include <QJsonObject>
 #include <QLocale>
 #include <QMenu>
 #include <QPointer>
@@ -60,7 +61,7 @@ class Backend final : public QObject {
   QVariantMap device;
   QProcess support;
   bool syncing = false, awaitTag = false;
-  QString syncMode;
+  QString syncMode, localeCode;
   QVariantMap pendingCoverage;
   QString deviceId;
   QString localId() const {
@@ -88,6 +89,14 @@ class Backend final : public QObject {
     emit deviceChanged();
     emit updated();
   }
+  void missingSupport() {
+    syncing = false;
+    supportStatus = strings[webView2() ? "MissingSupportComponent"
+                                       : "MissingWebEngine"].toString();
+    emit updated();
+    if (!webView2())
+      emit browserImportRequested(false);
+  }
   void finishSync() {
     syncing = false;
     const auto output = support.readAllStandardOutput();
@@ -103,35 +112,24 @@ class Backend final : public QObject {
       applySync(data, false);
       return;
     }
+    // A packaged helper may start without its optional WebEngine libraries.
+    if (support.exitStatus() == QProcess::NormalExit && support.exitCode() == 127) {
+      missingSupport();
+      return;
+    }
     const auto data = QJsonDocument::fromJson(output).toVariant().toMap();
-    if (data.isEmpty() || data.contains("error")) {
-      const auto error = data.value("error").toString();
+    if (data.isEmpty() || data.contains("error") ||
+        support.exitStatus() != QProcess::NormalExit || support.exitCode() != 0) {
+      auto error = data.value("error").toString();
+      if (support.exitStatus() == QProcess::CrashExit)
+        error = "renderer";
       if (error == "browser") {
-        supportStatus = "Paste the verified warranty section from your browser "
-                        "or use Edit.";
+        supportStatus.clear();
         emit updated();
         emit browserImportRequested(true);
         return;
-      } else if (error == "coverage")
-        supportStatus = "Device verified but no single end date found. "
-                        "Existing coverage kept.";
-      else if (error == "renderer" ||
-               support.exitStatus() == QProcess::CrashExit)
-        supportStatus = "The Dell Support web process stopped unexpectedly. "
-                        "Open the page in a browser and import the text.";
-      else if (error == "denied")
-        supportStatus =
-            "Dell denied access. Open Dell Support in your browser and import "
-            "the page text, or use Edit. Existing coverage kept.";
-      else if (error == "timeout")
-        supportStatus = "Dell Support did not return a verified page in time. "
-                        "Existing coverage kept.";
-      else if (error == "network")
-        supportStatus = "Could not load Dell Support. Check your connection or "
-                        "use your browser. Existing coverage kept.";
-      else
-        supportStatus =
-            "Dell Support closed without a result. Existing coverage kept.";
+      }
+      supportStatus = strings[Support::failureLabel(error)].toString();
       emit updated();
       return;
     }
@@ -204,7 +202,7 @@ class Backend final : public QObject {
     }
     // Commit coverage independently of the optional CDN request.
     storeDevice();
-    supportStatus += " Loading device image…";
+    supportStatus += " " + strings["LoadingPhoto"].toString();
     emit updated();
     Support::downloadPhoto(
         this, image, [this, id = deviceId, summary](QByteArray png) {
@@ -240,16 +238,24 @@ class Backend final : public QObject {
       support.start(folder + "/DellSupportView.exe", QStringList{});
       return;
     }
-    if (syncMode != "embedded") {
+    if (syncMode == "paste") {
       syncing = false;
       emit updated();
-      emit browserImportRequested(syncMode == "browser");
+      emit browserImportRequested(false);
+      return;
+    }
+    const auto model = readings.value("model").toString().trimmed();
+    if (model.isEmpty()) {
+      syncing = false;
+      supportStatus = strings["DeviceMismatch"].toString();
+      emit updated();
       return;
     }
     support.start(QCoreApplication::applicationDirPath() +
                       "/dell-control-support",
                   QStringList{});
-    support.write(tag.toLatin1() + "\n");
+    const QJsonObject request{{"tag", tag}, {"model", model}, {"locale", localeCode}};
+    support.write(QJsonDocument(request).toJson(QJsonDocument::Compact) + "\n");
     support.closeWriteChannel();
   }
   Q_PROPERTY(bool busy READ busy NOTIFY updated)
@@ -314,6 +320,7 @@ class Backend final : public QObject {
       probing = false;
     if (!error.isEmpty()) {
       if (method == "ServiceTag") {
+        supportStatus = strings["TagUnavailable"].toString();
         syncing = false;
         awaitTag = false;
       }
@@ -328,7 +335,14 @@ class Backend final : public QObject {
         if (copyAfterTrace)
           emit copyReady();
       } else if (method == "ServiceTag") {
-        tag = obj.value("tag").toString().toUpper();
+        const auto value = obj.value("tag").toString().trimmed().toUpper();
+        if (!Support::validTag(value)) {
+          syncing = awaitTag = false;
+          supportStatus = strings["TagUnavailable"].toString();
+          emit updated();
+          return;
+        }
+        tag = value;
         auto local = device;
         auto oldId = deviceId;
         loadDevice();
@@ -381,6 +395,7 @@ public:
                                                                    : "zh-Hans")
               : loc.name().left(2);
     }
+    localeCode = codes.contains(code) ? code : "en";
     strings = catalog("en");
     if (codes.contains(code) && code != "en")
       strings.insert(catalog(code));
@@ -483,7 +498,7 @@ public:
   }
   Q_INVOKABLE void syncDevice(QString mode) {
     if (syncing || busy() || state.value("active").toBool() ||
-        (mode != "browser" && mode != "paste" && mode != "embedded"))
+        (mode != "paste" && mode != "embedded"))
       return;
     if (webView2() && mode != "embedded")
       return;
@@ -597,15 +612,8 @@ public:
   Backend() {
     connect(&support, &QProcess::finished, this, &Backend::finishSync);
     connect(&support, &QProcess::errorOccurred, this, [this](auto err) {
-      if (err == QProcess::FailedToStart) {
-        syncing = false;
-        supportStatus =
-            webView2()
-                ? strings["MissingSupportComponent"].toString()
-                : QString(
-                      "Install qt6-webengine and the Dell Support component.");
-        emit updated();
-      }
+      if (err == QProcess::FailedToStart)
+        missingSupport();
     });
     for (int i = 1; i < codes.size(); ++i)
       languageNames.append(catalog(codes[i])["language"].toString());

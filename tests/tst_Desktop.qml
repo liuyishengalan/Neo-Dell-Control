@@ -30,6 +30,8 @@ TestCase {
         signal copyReady()
         signal browserImportRequested(bool openBrowser)
         property string notification: ""
+        property string syncMode: ""
+        function syncDevice(mode) { syncMode = mode; }
         function alert(text) { notification = text; }
         function validDate(d) { return false; }
     }
@@ -78,6 +80,26 @@ TestCase {
         compare(win.payload(true).seconds, 30);
         compare(win.payload(false).seconds, 0);
     }
+    function test_warrantySync() {
+        for (const webView2 of [false, true]) {
+            mock.webView2 = webView2;
+            mock.syncMode = "";
+            win.syncWarranty();
+            compare(mock.syncMode, "embedded");
+        }
+    }
+    function test_controlNotices() {
+        mock.session = {active: true, version: 4, full: true, fixed_max: true};
+        mock.updated();
+        compare(win.notice, win.windows ? "MaximumActive" : "MaximumActive CutoffHint");
+        mock.session = {active: true, version: 4, full: true, fixed_max: false};
+        mock.updated();
+        compare(win.notice, "CutoffHint");
+        mock.session = {active: false, version: 4, error: true, message: "Temperature reached 90 C"};
+        mock.updated();
+        compare(win.notice, "ThermalCutoff");
+        compare(mock.notification, "ThermalCutoff");
+    }
     function test_missingFan() {
         const all = mock.data.fans;
         sample({fans: {fan1: all.fan1, fan2: all.fan2}});
@@ -89,8 +111,6 @@ TestCase {
         verify(win.ready);
     }
     function test_partialProbe() {
-        if (!win.windows)
-            skip("Windows firmware enumeration");
         const tables = mock.tables;
         const all = mock.data.fans;
         win.setTarget("fan1", 2, 3500);
@@ -145,6 +165,11 @@ TestCase {
     function test_adapterUnplugged() {
         compare(win.adapterWatts, 130);
         sample({ac_online: false});
+        compare(win.adapterWatts, undefined);
+        // Linux reports the numeric sysfs value.
+        sample({ac_online: 1});
+        compare(win.adapterWatts, 130);
+        sample({ac_online: 0});
         compare(win.adapterWatts, undefined);
     }
 }

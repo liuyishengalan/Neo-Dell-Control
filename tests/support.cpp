@@ -20,6 +20,28 @@ int main(int argc, char **argv) {
     return 1;
   }
   const QString model = "Dell Pro Max 16 Plus MB16250";
+  auto expanded = page;
+  expanded[0].replace("Service Tag: ", "View system specifications\nService Tag:\u00a0");
+  const auto delayed = Support::parse(tag, expanded, model);
+  if (delayed != result || !Support::parse(tag, expanded, "XPS DA16260").isEmpty())
+    return 22;
+  expanded.append(QString(page[2]).replace("mb16250", "another"));
+  const auto ambiguous = Support::parse(tag, expanded, model);
+  if (ambiguous.contains("image") || ambiguous["until"] != "2028-03-24")
+    return 23;
+  expanded[0] += "\nService Tag: XYZ9876";
+  if (!Support::parse(tag, expanded, model).isEmpty())
+    return 24;
+  expanded = page;
+  expanded[0].prepend("Access Denied\n");
+  if (!Support::parse(tag, expanded, model).isEmpty())
+    return 25;
+  if (Support::failureLabel(Support::httpFailure(401)) != "SupportAuthentication" ||
+      Support::httpFailure(407) != "authentication" ||
+      Support::failureLabel(Support::httpFailure(403)) != "SupportDenied" ||
+      Support::failureLabel(Support::httpFailure(429)) != "SupportRateLimit" ||
+      Support::failureLabel(Support::httpFailure(503)) != "SupportLoadFailed")
+    return 26;
   QStringList fields{
       Support::key(tag), page[1],      result["image"].toString(),
       "ProSupport Plus", "2025-03-01", "2028-03-24"};

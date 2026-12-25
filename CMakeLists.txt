@@ -15,9 +15,11 @@ list(TRANSFORM UI_FILES PREPEND "${GUI}/")
 qt_add_resources(dell-control-gui ui PREFIX "/" BASE "${GUI}" FILES ${UI_FILES})
 qt_add_resources(dell-control-gui pictures PREFIX "/" BASE "${ASSET_DIR}"
     FILES "${ASSET_DIR}/control.ico" "${ASSET_DIR}/dell.path")
-qt_add_resources(dell-control-gui strings PREFIX "/" BASE "${TEXT_DIR}" FILES
+set(STRING_FILES
     "${TEXT_DIR}/DellSupport.xml" "${TEXT_DIR}/en.xml" "${TEXT_DIR}/fr.xml" "${TEXT_DIR}/es.xml"
     "${TEXT_DIR}/zh-Hans.xml" "${TEXT_DIR}/zh-Hant.xml")
+
+qt_add_resources(dell-control-gui strings PREFIX "/" BASE "${TEXT_DIR}" FILES ${STRING_FILES})
 
 if(WIN32)
     if(NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
@@ -50,7 +52,7 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         target_include_directories(dell-control-support PRIVATE "${GUI}")
         qt_add_resources(dell-control-support icon PREFIX "/" BASE "${ASSET_DIR}" FILES "${ASSET_DIR}/control.ico")
         target_link_libraries(dell-control-support PRIVATE Qt6::WebEngineWidgets)
-        qt_add_resources(dell-control-support rules PREFIX "/" BASE "${TEXT_DIR}" FILES "${TEXT_DIR}/DellSupport.xml")
+        qt_add_resources(dell-control-support rules PREFIX "/" BASE "${TEXT_DIR}" FILES ${STRING_FILES})
         install(TARGETS dell-control-support DESTINATION bin)
     endif()
 else()
@@ -68,6 +70,14 @@ if(BUILD_TESTING)
     qt_add_resources(support-test fixtures PREFIX "/" BASE "${TEXT_DIR}"
         FILES "${TEXT_DIR}/DellSupport.xml" "${TEXT_DIR}/Fixtures.xml")
     add_test(NAME support-data COMMAND support-test)
+    if(TARGET dell-control-support)
+        add_executable(warranty-form-test "${ROOT}/tests/warrantyform.cpp")
+        target_include_directories(warranty-form-test PRIVATE "${GUI}" "${ROOT}/linux/gui")
+        target_link_libraries(warranty-form-test PRIVATE Qt6::WebEngineWidgets)
+        add_test(NAME warranty-form COMMAND warranty-form-test)
+        set_tests_properties(warranty-form PROPERTIES TIMEOUT 15
+            ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software")
+    endif()
     if(WIN32)
         add_executable(bridge-pipe-test "${ROOT}/tests/bridgepipe.cpp")
         target_link_libraries(bridge-pipe-test PRIVATE Qt6::Core)

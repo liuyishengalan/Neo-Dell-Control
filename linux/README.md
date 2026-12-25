@@ -18,7 +18,7 @@ Run the GUI as your normal user. Keep the CLI and its Python modules together. T
 The local PKGBUILD uses this checkout. Run `makepkg -s` as your ordinary user to build both packages. If you already have the packages, start at the install command. End any active fan session before upgrading. Restarting the service loads the new D-Bus methods.
 
 ```sh
-sudo pacman -U ./dell-control-0.4.6-6-x86_64.pkg.tar.zst
+sudo pacman -U ./dell-control-0.4.6-13-x86_64.pkg.tar.zst
 sudo systemctl daemon-reload
 sudo systemctl enable dell-control.service
 sudo systemctl restart dell-control.service
@@ -28,7 +28,7 @@ dell-control-gui
 Fan control requires the module. If `/dev/dell-fan` already exists, use that loaded module for this boot. For DKMS, install the headers for the running kernel first, then run the following commands.
 
 ```sh
-sudo pacman -U ./dell-control-dkms-0.4.6-6-x86_64.pkg.tar.zst
+sudo pacman -U ./dell-control-dkms-0.4.6-13-x86_64.pkg.tar.zst
 sudo modprobe dell_fan
 ```
 
@@ -46,7 +46,17 @@ Use **Animations** in the main menu to toggle page and dialog transitions, slidi
 
 The heat alert counts fresh samples strictly above the threshold during control below full speed. A gap over 2.5 seconds resets the count. It also operates in the tray. The diagnostics dialog displays the last 60 controlled samples and separate passive observations of level 3. Copy or export the report as text. The independent 90 C cutoff remains in the daemon. The temperature and power pages show the last 60 samples. When available, the service reports Intel RAPL power and the dynamic adapter rating after a firmware probe. The monitor can read an already active NVIDIA GPU using nvidia-smi. Battery energy values derived from charge use the design voltage.
 
-**Device & support** stores warranty records locally. Choose **Sync with Dell** → **Open browser** to open the product page in your default browser. The URL includes the Service Tag, which requires authorization to read and may appear in browser history. If you already have the page open, use **Import from browser** directly. This works without Qt WebEngine.
+In **Device & support**, select **Sync with Dell**. The app reads the Service Tag through the local service (polkit may ask for authorization) and opens [Dell Support](https://www.dell.com/support/home/en-us) in Qt WebEngine. It fills the dedicated Service Tag field under **Find Products** if the field is empty and has no focus. Check the tag and click the search arrow or press Enter to submit it to Dell. The helper never clicks Search.
+
+The 45-second result timer pauses while the recognized search form waits for input. After submission, Dell Control checks the model and tag, expands warranty details and looks for an explicit end date. If the form stays open without a result for eight seconds, the helper offers **Retry** while continuing to check for delayed results. It can show the HTTP status of a failed background Dell Support request, which may be unrelated to the lookup. A missing product photo does not block a verified warranty update.
+
+If Dell asks for human verification, complete it on the page and select **Proceed**. The helper pauses its timer when it detects the prompt and resumes reading the page when the prompt disappears. It does not resubmit the search. If Dell asks, click the search arrow again. If the verification never appears in Qt, use **Import from browser**.
+
+If the result appears after the timeout, choose **Check this page** to read it without resubmitting the tag. **Retry** reopens the support homepage without submitting the tag.
+
+The helper keeps its own WebEngine site data under `$XDG_DATA_HOME/dell-control-support/QtWebEngine/DellSupport` (normally `~/.local/share/dell-control-support/QtWebEngine/DellSupport`). Persistent cookies and site storage can survive a restart. The HTTP cache stays in memory. The helper uses the app language and never reads credentials or cookies from another browser. If the warranty page fails or displays an access denial, the helper stops without retrying.
+
+If Dell denies access or the lookup times out, the window stays open. Select **Retry** or **Import from browser**. Without Qt WebEngine (`qt6-webengine` on Arch), use **Import from browser** directly. Opening Dell Support in your regular browser may leave the Service Tag in browser history.
 
 1. Expand warranty details. Copy the page with Ctrl+A and Ctrl+C. Include the product name, Service Tag and an explicit end date.
 2. Return to Dell Control and press Ctrl+V or click **Paste from browser**. The app reads the clipboard only on paste and checks the text locally. The copied page may remain in your clipboard manager.
@@ -56,7 +66,7 @@ When the clipboard includes HTML with one recognized Dell product image, **Save*
 
 To replace only the image, right-click the product photo in your browser, select **Copy image**, open **Import from browser**, press Ctrl+V and verify the thumbnail before saving. This uses the local clipboard image without any download or change to coverage.
 
-The optional **Use built-in browser** path can also update the device name and photo through Qt WebEngine. If Dell denies access or the lookup times out, select **Open browser and import**. Use **Edit** to enter coverage manually.
+Use **Edit** to enter coverage manually.
 
 ## Optional password-free fan control
 

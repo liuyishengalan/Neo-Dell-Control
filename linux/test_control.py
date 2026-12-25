@@ -224,8 +224,27 @@ class Tests(unittest.TestCase):
         writes = [c for c in self.fw.commands if c[0] in (ctl.RPM, ctl.LEVEL)]
         self.assertEqual(writes, [(ctl.RPM, 0, 4300), (ctl.RPM, 1, 3700)])
         self.assertTrue(reports and all(report["full"] for report in reports))
+        self.assertTrue(all(report["fixed_max"] for report in reports))
         self.assertEqual(self.now, 30)
         self.assertEqual(self.fw.commands[-1][0], ctl.AUTO)
+
+    def test_curve_at_maximum_is_not_a_fixed_target(self):
+        self.fw.temp = 85
+        args = ctl.parser().parse_args(
+            [
+                "set",
+                "--level-curve",
+                "1=25:1,40:1,50:2,60:2,70:2,78:2,85:max",
+                "--level",
+                "2=2",
+                "--seconds",
+                "1",
+            ]
+        )
+        reports = []
+        ctl.run(self.fw, args, self.fw.tables, [0, 1], notify=reports.append)
+        self.assertTrue(reports[0]["full"])
+        self.assertFalse(reports[0]["fixed_max"])
 
     def test_timer_and_hold(self):
         self.session("--rpm", "1=3100", "--seconds", "2")
@@ -264,6 +283,14 @@ class Tests(unittest.TestCase):
         with patch.object(ctl.time, "sleep", lambda _: setattr(self.fw, "temp", 95)):
             with self.assertRaisesRegex(RuntimeError, "90"):
                 self.session("--level", "1=1")
+        self.assertEqual(self.fw.commands[-1][0], ctl.AUTO)
+
+    def test_max_rpm_still_stops_at_cutoff(self):
+        with patch.object(ctl.time, "sleep", lambda _: setattr(self.fw, "temp", 90)):
+            with self.assertRaisesRegex(RuntimeError, "90"):
+                self.session("--rpm", "1=4300", "--rpm", "2=3700", "--seconds", "30")
+        self.assertIn((ctl.RPM, 0, 4300), self.fw.commands)
+        self.assertIn((ctl.RPM, 1, 3700), self.fw.commands)
         self.assertEqual(self.fw.commands[-1][0], ctl.AUTO)
 
     def test_mismatch(self):

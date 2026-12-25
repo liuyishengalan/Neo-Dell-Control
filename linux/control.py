@@ -591,6 +591,7 @@ def run(
                 governed_C=held,
                 temperatures_C={f"temp{i+1}": v for i, v in temps.items()},
                 full=full,
+                fixed_max=full and not (args.curve or args.level_curve),
                 sampled_ms=int(now * 1000),
                 duration_s=args.seconds,
                 remaining_s=round(deadline - now, 1) if args.seconds else None,
