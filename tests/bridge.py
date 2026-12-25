@@ -51,6 +51,7 @@ class BridgeTest(unittest.TestCase):
         self.assertTrue(start["active"] and start["full"])
         self.assertEqual(start["fans"]["1"]["target_rpm"], 5600)
         self.assertIn("error", self.send("Auto"))
+        time.sleep(1.1)
         applied = self.send("Apply", rpm=["1=0"])["result"]
         self.assertEqual(applied["fans"]["1"]["target_rpm"], 0)
         self.assertEqual(applied["fans"]["2"]["target_level"], 2)
