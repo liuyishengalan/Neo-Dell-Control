@@ -61,8 +61,14 @@ sealed class Bridge : IDisposable {
 
     public static int Main(string[] args) {
         try {
-            if (args.Length > 0)
-                return args[0] == "--guard-v2" ? Guard.Run(args) : 4;
+            if (args.Length > 0) {
+                if (args[0] != "--guard-v2" || !Console.IsInputRedirected || !Console.IsOutputRedirected)
+                    return 4;
+                // Process.StandardInput can prefix the first heartbeat with a BOM.
+                // Read the protocol independently of the Windows console code page.
+                Console.SetIn(new StreamReader(StandardPipe(FileAccess.Read), Encoding.UTF8, true));
+                return Guard.Run(args);
+            }
             if (!Console.IsInputRedirected || !Console.IsOutputRedirected) return 4;
             using (var reader = new StreamReader(StandardPipe(FileAccess.Read), Encoding.UTF8))
             using (var writer = new StreamWriter(StandardPipe(FileAccess.Write), new UTF8Encoding(false)) {AutoFlush = true})
