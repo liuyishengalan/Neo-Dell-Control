@@ -10,7 +10,7 @@ Use Windows x64, Visual Studio 2022 with Desktop development with C++, CMake 3.2
 .\windows\build.ps1 -QtDir C:\Qt\6.8.3\msvc2022_64 -Test
 ```
 
-The portable archive is written to `build/windows/Dell-Control-Qt-Windows-x64.zip`. Extract the entire archive. Keep the bridge, Qt libraries and Support directory together. New version tags (for example `v1.2.3`) publish this archive alongside the original WPF ZIP and the Arch Linux desktop and DKMS packages in one GitHub Release.
+The portable archive is written to `build/windows/Dell-Control-Qt-Windows-x64.zip`. Extract the entire archive. Keep the bridge, Qt libraries and Support directory together. New version tags (for example `v1.2.3`) publish this archive alongside the Arch Linux desktop and DKMS packages in one GitHub Release.
 
 The Qt application retains the original administrator requirement for Dell LegacyDiags. The GUI starts DellControlBridge.exe with private inherited input and output pipes. Qt polls the bridge for readings. Explicit control sessions launch a separate Guard process with a firmware layout check and a heartbeat. The guard requests BIOS control when the timer expires, the UI stops responding or a required sample fails. At 90 °C the guard ends curve control and any fixed plan below maximum. A fixed plan that sets every fan to its highest firmware level or maximum nominal RPM can continue. Sensor, speed feedback, timer and heartbeat checks still apply. Starting the app only monitors hardware.
 

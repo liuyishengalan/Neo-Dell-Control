@@ -7,70 +7,10 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
-    inputs:
-      run_ui_tests:
-        description: Run the full WPF and simulated fan test suite
-        type: boolean
-        required: false
-        default: false
-
 permissions:
   contents: read
 
 jobs:
-  windows-wpf:
-    if: github.event_name != 'push' || !github.event.deleted
-    runs-on: windows-2022
-    timeout-minutes: 15
-    defaults:
-      run:
-        shell: pwsh
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-
-      - name: Set the app version for a tagged build
-        if: github.event_name == 'push' && github.ref_type == 'tag'
-        run: |
-          if ($env:GITHUB_REF_NAME -cnotmatch '^v([0-9]+\.[0-9]+\.[0-9]+)$') {
-            throw 'Expected a version tag such as v1.2.3'
-          }
-          $version = $Matches[1] + '.0'
-          $source = Get-Content ./src/App.cs -Raw -Encoding utf8
-          $source = $source -replace '(Assembly(?:File)?Version)\("[0-9.]+"\)', {
-            $_.Groups[1].Value + '("' + $version + '")'
-          }
-          Set-Content ./src/App.cs -Value $source -NoNewline -Encoding utf8
-
-      - name: Build x64 desktop app and Dell Support helper
-        run: ./src/build.ps1
-
-      - name: Compile test executable
-        if: ${{ !inputs.run_ui_tests }}
-        run: ./src/build.ps1 -Check
-
-      - name: Run desktop and simulated fan tests
-        if: ${{ inputs.run_ui_tests }}
-        run: ./src/test.ps1
-
-      - name: Package and verify portable ZIP
-        run: |
-          if ($env:GITHUB_EVENT_NAME -eq 'push' -and $env:GITHUB_REF_TYPE -eq 'tag') {
-            $app = (Get-Item -LiteralPath './Dell Control.exe').FullName
-            $version = [Reflection.AssemblyName]::GetAssemblyName($app).Version.ToString(3)
-            if ("v$version" -cne $env:GITHUB_REF_NAME) { throw 'App version does not match release tag' }
-          }
-          ./src/package.ps1
-          Copy-Item -LiteralPath ../Dell-Control-Windows-x64.zip -Destination .
-
-      - name: Upload portable ZIP
-        uses: actions/upload-artifact@v7
-        with:
-          path: Dell-Control-Windows-x64.zip
-          name: windows-wpf
-          if-no-files-found: error
-
   windows-qt:
     if: github.event_name != 'push' || !github.event.deleted
     runs-on: windows-2022
@@ -117,7 +57,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    needs: [windows-wpf, windows-qt, linux]
+    needs: [windows-qt, linux]
     if: github.event_name == 'push' && github.ref_type == 'tag' && github.event.created
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -137,7 +77,6 @@ jobs:
             echo "Release $GITHUB_REF_NAME already exists. Leaving it unchanged."
             exit 0
           fi
-          unzip -tq Dell-Control-Windows-x64.zip
           unzip -tq Dell-Control-Qt-Windows-x64.zip
           suffix="${GITHUB_REF_NAME#v}"
           packages=(dell-control-"$suffix"-*-x86_64.pkg.tar.zst dell-control-dkms-"$suffix"-*-x86_64.pkg.tar.zst)
@@ -145,5 +84,5 @@ jobs:
           for package in "${packages[@]}"; do
             tar --zstd -tf "$package" >/dev/null
           done
-          gh release create "$GITHUB_REF_NAME" Dell-Control-Windows-x64.zip Dell-Control-Qt-Windows-x64.zip "${packages[@]}" \
+          gh release create "$GITHUB_REF_NAME" Dell-Control-Qt-Windows-x64.zip "${packages[@]}" \
             --verify-tag --title "Dell Control $GITHUB_REF_NAME" --generate-notes
