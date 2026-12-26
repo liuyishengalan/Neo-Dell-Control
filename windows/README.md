@@ -22,7 +22,7 @@ Building an MSI requires a .NET 8 or 10 runtime on the build machine and the tar
 
 ```powershell
 .\windows\build.ps1 -QtDir C:\Qt\6.10.2\msvc2022_64 -Installer
-.\windows\installer.ps1 -Archive .\build\windows\dell-control-1.1.2-1-windows-x86_64.zip
+.\windows\installer.ps1 -Archive .\build\windows\dell-control-1.2.0-1-windows-x86_64.zip
 ```
 
 The `.msi` is saved alongside the ZIP. The setup wizard is in English. App language selection is unchanged. To build the experimental EXE instead, pass `-ISCC` with the path to the Inno Setup 6.7.4 compiler. The Windows packages are unsigned.

@@ -70,8 +70,11 @@ jobs:
           if [ "${{ matrix.cpu }}" = aarch64 ]; then
             pacman-key --init
             pacman-key --populate archlinuxarm
+            # The hosted ARM container blocks Landlock. Keep the alpm user,
+            # syscall filtering and signature verification for downloads.
+            set -- --disable-sandbox-filesystem
           fi
-          pacman -Syu --needed --noconfirm base-devel git cmake qt6-declarative qt6-webengine \
+          pacman -Syu "$@" --needed --noconfirm base-devel git cmake qt6-declarative qt6-webengine \
             python python-dbus python-gobject polkit systemd dkms ttf-dejavu
       - uses: actions/checkout@v6
         with:
@@ -147,6 +150,11 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: docs/releases
+          path: source
       - uses: actions/download-artifact@v8
         with:
           merge-multiple: true
@@ -196,5 +204,8 @@ jobs:
             done
           done
           sha256sum "${assets[@]}" > SHA256SUMS.txt
+          notes="source/docs/releases/$GITHUB_REF_NAME.md"
+          options=(--generate-notes)
+          if [[ -s "$notes" ]]; then options=(--notes-file "$notes"); fi
           gh release create "$GITHUB_REF_NAME" "${assets[@]}" SHA256SUMS.txt \
-            --verify-tag --title "Dell Control $GITHUB_REF_NAME" --generate-notes
+            --verify-tag --title "Dell Control $GITHUB_REF_NAME" "${options[@]}"
