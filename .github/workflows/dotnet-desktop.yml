@@ -49,12 +49,28 @@ jobs:
 
   linux:
     if: github.event_name != 'push' || !github.event.deleted
-    runs-on: ubuntu-latest
-    container: archlinux:latest
-    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - cpu: x86_64
+            runner: ubuntu-latest
+            image: archlinux:latest
+          - cpu: aarch64
+            runner: ubuntu-24.04-arm
+            # Pin the Arch Linux ARM root filesystem by its ARM64 manifest.
+            image: arch4edu/archlinuxarm@sha256:1db43d1af9917db5fd34af3dab64e2b229a21240e81bb765e3d2d3c34739d587
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.image }}
+    timeout-minutes: 45
     steps:
       - name: Install Arch build and runtime dependencies
         run: |
+          test "$(uname -m)" = "${{ matrix.cpu }}"
+          if [ "${{ matrix.cpu }}" = aarch64 ]; then
+            pacman-key --init
+            pacman-key --populate archlinuxarm
+          fi
           pacman -Syu --needed --noconfirm base-devel git cmake qt6-declarative qt6-webengine \
             python python-dbus python-gobject polkit systemd dkms ttf-dejavu
       - uses: actions/checkout@v6
@@ -67,17 +83,19 @@ jobs:
           runuser -u builder -- bash .github/scripts/build-arch.sh
       - uses: actions/upload-artifact@v7
         with:
-          name: arch-linux
+          name: arch-linux-${{ matrix.cpu }}
           path: dist/*.pkg.tar.zst
           if-no-files-found: error
 
   packages:
     if: github.event_name != 'push' || !github.event.deleted
-    runs-on: ubuntu-latest
-    timeout-minutes: 35
+    runs-on: ${{ matrix.cpu == 'aarch64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
+        cpu: [x86_64, aarch64]
+        target: [deb13, ubuntu26.04, fc44]
         include:
           - target: deb13
             image: debian:13
@@ -90,6 +108,8 @@ jobs:
             extension: rpm
     container: ${{ matrix.image }}
     steps:
+      - name: Check native build architecture
+        run: test "$(uname -m)" = "${{ matrix.cpu }}"
       - name: Install Debian or Ubuntu build dependencies
         if: matrix.extension == 'deb'
         env:
@@ -115,7 +135,7 @@ jobs:
         run: bash .github/scripts/build-linux.sh "${{ matrix.target }}"
       - uses: actions/upload-artifact@v7
         with:
-          name: linux-${{ matrix.target }}
+          name: linux-${{ matrix.target }}-${{ matrix.cpu }}
           path: dist/*.${{ matrix.extension }}
           if-no-files-found: error
 
@@ -158,18 +178,22 @@ jobs:
             test -s "$base.msi"
             assets+=("$base.zip" "$base.msi")
           done
-          for name in dell-control dell-control-dkms; do
-            arch="$name-$suffix-x86_64.pkg.tar.zst"
-            tar --zstd -tf "$arch" >/dev/null
-            assets+=("$arch")
-            for target in deb13 ubuntu26.04; do
-              deb="${name}_$suffix.${target}_amd64.deb"
-              dpkg-deb --info "$deb" >/dev/null
-              assets+=("$deb")
+          for cpu in x86_64 aarch64; do
+            deb_arch=amd64
+            if [[ $cpu == aarch64 ]]; then deb_arch=arm64; fi
+            for name in dell-control dell-control-dkms; do
+              arch="$name-$suffix-$cpu.pkg.tar.zst"
+              tar --zstd -xOf "$arch" .PKGINFO | grep -Fx "arch = $cpu"
+              assets+=("$arch")
+              for target in deb13 ubuntu26.04; do
+                deb="${name}_$suffix.${target}_$deb_arch.deb"
+                [[ $(dpkg-deb -f "$deb" Architecture) == "$deb_arch" ]]
+                assets+=("$deb")
+              done
+              rpm="$name-$suffix.fc44.$cpu.rpm"
+              test -s "$rpm"
+              assets+=("$rpm")
             done
-            rpm="$name-$suffix.fc44.x86_64.rpm"
-            test -s "$rpm"
-            assets+=("$rpm")
           done
           sha256sum "${assets[@]}" > SHA256SUMS.txt
           gh release create "$GITHUB_REF_NAME" "${assets[@]}" SHA256SUMS.txt \

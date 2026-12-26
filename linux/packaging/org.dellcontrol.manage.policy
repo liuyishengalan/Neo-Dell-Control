@@ -20,8 +20,8 @@
     </defaults>
   </action>
   <action id="org.dellcontrol.manage">
-    <description>Change the Dell thermal profile or read the Service Tag</description>
-    <message>Administrator authentication is required to change the thermal profile or read the Service Tag</message>
+    <description>Change Dell thermal or charging settings or read the Service Tag</description>
+    <message>Administrator authentication is required to change thermal or charging settings or read the Service Tag</message>
     <defaults>
       <allow_any>no</allow_any>
       <allow_inactive>no</allow_inactive>

@@ -5,7 +5,7 @@ cd "$(dirname "$0")/../../linux"
 source ../.github/scripts/package-version.sh
 
 make test
-makepkg --noconfirm
+PKGEXT=.pkg.tar.zst makepkg --noconfirm
 # The offline WebEngine fixture runs in Docker without nested namespaces.
 if [[ ${GITHUB_ACTIONS:-} == true ]]; then export QTWEBENGINE_DISABLE_SANDBOX=1; fi
 ctest --test-dir build --output-on-failure --no-tests=error

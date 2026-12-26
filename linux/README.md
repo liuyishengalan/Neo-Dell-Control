@@ -4,7 +4,7 @@ This tool supports x86-64 Linux laptops and experimental AArch64 builds with the
 
 ## ARM64 beta
 
-Build on an AArch64 Linux host using the desktop instructions below. Native package builds use `arm64` for Debian and Ubuntu, and `aarch64` for Fedora and Arch. The package scripts require the corresponding distribution and its native Qt dependencies. The regular release workflow still publishes x86-64 packages.
+Build on an AArch64 Linux host using the desktop instructions below. Native package builds use `arm64` for Debian and Ubuntu, and `aarch64` for Fedora and Arch. The package scripts require the corresponding distribution and its native Qt dependencies. The release workflow builds both desktop and DKMS packages on native x86-64 and ARM64 runners. For ARM64, replace `amd64` with `arm64` in the Debian and Ubuntu examples and `x86_64` with `aarch64` in the Fedora and Arch Linux ARM examples. Older releases may only include x86-64 builds.
 
 The desktop reports beta status when first shown. Monitoring depends on available kernel sensors. The optional DKMS module additionally requires kernel support for ACPI WMI and the firmware transport. On systems without a verified nominal fan table, leave control with the BIOS.
 
@@ -20,6 +20,8 @@ make gui
 Run the GUI as your normal user. Keep the CLI and its Python modules together. The GUI starts the read-only CLI monitor as a child process and samples every two seconds. Charts show 60 samples. During control, the service provides fresh fan and temperature readings about once per second. Use Ctrl+1 through Ctrl+6 to switch pages. The menu offers languages and an animation toggle. Without the service you can monitor hardware and preview RPM curves using the driver's advertised range.
 
 ## Connection help
+
+Open **Linux installation** from the main menu to see the complete guide, even when the service is connected. The guide selects your distribution when detected. Switch between **Arch Linux**, **Debian 13**, **Ubuntu 26.04**, **Fedora 44** and **From source** to see the relevant commands. Check the package names against the files you downloaded. On Arch, choose the headers for your kernel variant.
 
 When the fan device or service is unavailable, open **Connection help** in the status bar or on the **Fan control** page. The guide checks the module, the device node and the D-Bus service separately. It offers matching package commands for the releases below and source build steps for other distributions. Run source commands from the `linux/` directory of a trusted checkout.
 
@@ -74,6 +76,20 @@ dell-control-gui
 
 Run the GUI as your regular desktop user. For monitoring only, launch `dell-control-gui` directly. If the connection is unavailable, open **Connection help** for diagnostic commands.
 
+## Set battery charging thresholds
+
+Open **Power & battery** with the system service running and fan control idle.
+On supported Dell laptops the service reads the primary battery (BAT0) through
+the kernel's charge_types and charge_control_start_threshold / charge_control_end_threshold
+attributes. The fan module is not needed for this feature.
+Set the start threshold to 50–95% and the stop threshold to 55–100%, keeping
+at least five percentage points between them. **Apply** selects Custom mode.
+**Standard** switches back to standard charging where available.
+Confirm the change and authorize it through Polkit. The service checks the
+result and attempts to restore the previous settings if verification fails.
+After updating from an older build, reload systemd and restart the service
+before opening the desktop app.
+
 ## Control fans in the GUI
 
 1. Open **Fan control**. With service version 4 or newer and the module loaded, the GUI automatically reads the fan levels once. Use **Read firmware levels** in the menu to retry. The probe initializes the draft with the highest reported levels. Reading the levels does not change any targets. Review every fan before starting. If firmware rejects level 3, the dialog identifies the fan. In **Manual**, select **Custom** for that fan and drag the slider to choose an RPM.
@@ -118,7 +134,7 @@ sudo gpasswd -a "$(id -un)" dell-control
 
 Sign out and sign back in. Run `id -nG` to check membership. Any program running as this user in an active local session can now start, adjust and stop fan sessions or restore BIOS fan control through the service. Only grant membership to trusted users. To revoke this access, run `sudo gpasswd -d "$(id -un)" dell-control` and sign out of all sessions for this account.
 
-The system service owns `org.dellcontrol.Fans`. The service checks the caller's D-Bus identity with Polkit. The installed policy permits noninteractive, read-only firmware discovery for active local users. The `org.dellcontrol.fans` rule covers the GUI and background CLI fan commands. Other active local users still need administrator authentication for fan changes. Profile changes and Service Tag access use a separate administrator action for everyone. The kernel module remains restricted to privileged callers. End any active session before probing. You can query or stop the same session from the CLI. The following start command changes fan targets after authorization. Adjust the example for your firmware.
+The system service owns `org.dellcontrol.Fans`. The service checks the caller's D-Bus identity with Polkit. The installed policy permits noninteractive, read-only firmware discovery for active local users. The `org.dellcontrol.fans` rule covers the GUI and background CLI fan commands. Other active local users still need administrator authentication for fan changes. Profile changes, charging changes and Service Tag access use a separate administrator action for everyone. The kernel module remains restricted to privileged callers. End any active session before probing. You can query or stop the same session from the CLI. The following start command changes fan targets after authorization. Adjust the example for your firmware.
 
 ```sh
 dell-control probe --json

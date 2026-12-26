@@ -1,6 +1,6 @@
 # Dell Control - Cross-Platform Control Panel for Windows and Linux
 
-Dell Control is an independent Qt desktop app for monitoring and adjusting cooling on compatible Dell laptops running Windows or Linux. It shows measured fan speeds alongside your targets, so you can see how the firmware responds as temperatures change.
+Dell Control is an independent Qt desktop app for monitoring and adjusting cooling on compatible Dell laptops running Windows or Linux. Both platforms support **x86-64** and offer **ARM64** builds in beta.
 
 ![Dell Pro Max 16 Plus overview with CPU and GPU readings, battery health, three fan speeds and the active thermal profile](docs/DellControlProMax16Plus.png)
 
@@ -42,9 +42,13 @@ Choose your platform under [Releases](https://github.com/liuyishengalan/Neo-Dell
 | Windows x64 | `dell-control-1.2.3-1-windows-x86_64.msi` or `dell-control-1.2.3-1-windows-x86_64.zip` |
 | Windows ARM64 (beta) | `dell-control-1.2.3-1-windows-aarch64.msi` or `dell-control-1.2.3-1-windows-aarch64.zip` |
 | Arch Linux | `dell-control-1.2.3-1-x86_64.pkg.tar.zst` |
+| Arch Linux ARM64 (beta) | `dell-control-1.2.3-1-aarch64.pkg.tar.zst` |
 | Debian 13 | `dell-control_1.2.3-1.deb13_amd64.deb` |
+| Debian 13 ARM64 (beta) | `dell-control_1.2.3-1.deb13_arm64.deb` |
 | Ubuntu 26.04 | `dell-control_1.2.3-1.ubuntu26.04_amd64.deb` |
+| Ubuntu 26.04 ARM64 (beta) | `dell-control_1.2.3-1.ubuntu26.04_arm64.deb` |
 | Fedora 44 | `dell-control-1.2.3-1.fc44.x86_64.rpm` |
+| Fedora 44 ARM64 (beta) | `dell-control-1.2.3-1.fc44.aarch64.rpm` |
 
 On Linux, install the desktop package for monitoring. Manual fan control also requires the matching `dell-control-dkms` package or a compatible module already loaded. [Linux installation and service setup](linux/README.md#install-release-packages). Each release includes `SHA256SUMS.txt` for verifying the downloads.
 

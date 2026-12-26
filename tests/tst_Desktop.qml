@@ -254,12 +254,12 @@ TestCase {
         const data = {module: false, linux_setup: {target: "arch", pkgrel: "2", unit: false, loaded: false}};
         const guide = (session, locked = false) => LinuxSetup.guide(data, session, "v1.2.3", locked);
         compare(LinuxSetup.guide({}, offline, "v1.2.3", false), null);
-        compare(guide(online).steps.length, 2);
+        compare(guide(online).steps.length, 3);
         const both = guide(offline);
-        compare(both.steps.length, 5);
+        compare(both.steps.length, 6);
         compare(both.steps[0].command, "sudo modprobe dell_fan");
-        compare(both.steps[1].command, "sudo pacman -U ./dell-control-dkms-1.2.3-2-x86_64.pkg.tar.zst && sudo modprobe dell_fan");
-        compare(both.steps[2].command, "sudo pacman -U ./dell-control-1.2.3-2-x86_64.pkg.tar.zst");
+        compare(both.steps[2].command, "sudo pacman -U ./dell-control-dkms-1.2.3-2-x86_64.pkg.tar.zst && sudo modprobe dell_fan");
+        compare(both.steps[3].command, "sudo pacman -U ./dell-control-1.2.3-2-x86_64.pkg.tar.zst");
         verify(guide(offline, true).steps.every(x => !x.command.includes("sudo")));
         verify(guide({active: true, version: 4}).steps.every(x => !x.command.includes("sudo")));
         for (const target of ["deb13", "ubuntu26.04", "fc44"]) {
@@ -268,16 +268,16 @@ TestCase {
             const command = name => target === "fc44"
                 ? "sudo dnf install ./" + name + "-1.2.3-2.fc44.x86_64.rpm"
                 : "sudo apt install ./" + name + "_1.2.3-2." + target + "_amd64.deb";
-            compare(plans[1].command, command("dell-control-dkms") + " && sudo modprobe dell_fan");
-            compare(plans[2].command, command("dell-control"));
+            compare(plans[2].command, command("dell-control-dkms") + " && sudo modprobe dell_fan");
+            compare(plans[3].command, command("dell-control"));
         }
         data.linux_setup.cpu = "arm64";
         for (let [target, suffix] of [["arch", "-aarch64.pkg.tar.zst"], ["deb13", "_arm64.deb"],
                                       ["ubuntu26.04", "_arm64.deb"], ["fc44", ".aarch64.rpm"]]) {
             data.linux_setup.target = target;
             const plans = guide(offline).steps;
-            verify(plans[1].command.includes(suffix + " && sudo modprobe"));
-            verify(plans[2].command.endsWith(suffix));
+            verify(plans[2].command.includes(suffix + " && sudo modprobe"));
+            verify(plans[3].command.endsWith(suffix));
         }
         verify(!LinuxSetup.guide(data, offline, "bad-tag", false).packaged);
         data.linux_setup.target = "unsupported";
@@ -291,6 +291,51 @@ TestCase {
         verify(guide(offline).steps.every(x => !x.command.includes("install")));
         compare(guide({active: false, version: 3}).steps[1].label, "RestartService");
         compare(guide(online), null);
+    }
+    function test_linuxInstallTabs() {
+        if (win.windows) return;
+        const previousVersion = Qt.application.version;
+        try {
+            Qt.application.version = "v1.2.3";
+            win.height = win.minimumHeight;
+            win.show();
+            sample({module: true, linux_setup: {target: "arch", cpu: "aarch64", pkgrel: "2", unit: true, loaded: true}});
+            const help = findChild(win, "linuxHelp");
+            findChild(win, "linuxInstallMenu").triggered();
+            tryVerify(() => help.opened);
+            compare(help.target, "arch");
+            verify(help.steps[0].command.endsWith("-aarch64.pkg.tar.zst"));
+            for (const [target, file, header] of [
+                ["deb13", ".deb13_arm64.deb", "linux-headers"],
+                ["ubuntu26.04", ".ubuntu26.04_arm64.deb", "linux-headers"],
+                ["fc44", ".fc44.aarch64.rpm", "kernel-devel"],
+                ["source", "sudo make install", "insmod"],
+                ["arch", "-aarch64.pkg.tar.zst", "linux-headers"]
+            ]) {
+                const tab = findChild(help.contentItem, "linuxTab_" + target);
+                verify(tab.visible);
+                verify(waitForRendering(tab));
+                mouseClick(tab);
+                tryCompare(help, "target", target);
+                verify(tab.checked);
+                verify(help.steps[0].command.endsWith(file));
+                verify(help.steps[1].command.includes(header));
+                verify(help.height <= win.height);
+                verify(waitForRendering(help.contentItem));
+                mouseClick(findChild(help.contentItem, "copyLinux0"));
+                compare(mock.requests[mock.requests.length - 1], help.steps[0].command);
+                sample({ac_online: true});
+                compare(help.target, target);
+            }
+            mock.session = {active: true, version: 4};
+            mock.updated();
+            verify(help.steps.every(x => !x.command.includes("sudo")));
+            verify(!findChild(help.contentItem, "linuxTab_arch").visible);
+            help.close();
+            win.hide();
+        } finally {
+            Qt.application.version = previousVersion;
+        }
     }
     function test_linuxHelp() {
         win.show();
@@ -314,7 +359,7 @@ TestCase {
             Qt.application.version = "v1.2.3";
             sample({module: false, linux_setup: {target: "fc44", pkgrel: "1", unit: false}});
             compare(link.text, "GitHub Releases");
-            verify(help.steps[1].command.endsWith(".rpm && sudo modprobe dell_fan"));
+            verify(help.steps[2].command.endsWith(".rpm && sudo modprobe dell_fan"));
         } finally {
             Qt.application.version = previousVersion;
         }
@@ -444,7 +489,6 @@ TestCase {
         compare(win.sensor, 0);
     }
     function test_chargeRange() {
-        if (!win.windows) return;
         mock.charge = {mode: "Standard", standard: true, start: 75, stop: 90,
                        minStart: 50, maxStart: 95, minStop: 55, maxStop: 100};
         win.page = 3;

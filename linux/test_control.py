@@ -463,3 +463,68 @@ class Tests(unittest.TestCase):
             row = ctl.battery(path)
             self.assertEqual(row["power_W"], -12)
             self.assertEqual(row["health_pct"], 100)
+
+
+class ChargeTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        root = Path(folder.name)
+        self.path = root / "class/power_supply/BAT0"
+        self.path.mkdir(parents=True)
+        self.set_value("start", 70)
+        self.set_value("stop", 85)
+        self.set_value("mode", "Standard [Custom]")
+        self.writes = []
+        self.enterContext(patch.object(ctl, "SYS", root))
+        self.enterContext(patch.object(ctl, "write_charge", self.write))
+
+    def set_value(self, key, value):
+        (self.path / ctl.CHARGE_FILES[key]).write_text(str(value))
+
+    def write(self, path, key, value):
+        self.assertEqual(path, self.path)
+        self.writes.append((key, value))
+        if key == "mode":
+            value = "[Standard] Custom" if value == "Standard" else "Standard [Custom]"
+        self.set_value(key, value)
+        self.assertEqual(ctl.charge_state(path)["status"], "ready")
+
+    def test_charge_order(self):
+        self.assertEqual(ctl.charge_limit(-1, -1)["start"], 70)
+        self.assertEqual(ctl.charge_limit(70, 85)["status"], "saved")
+        self.assertFalse(self.writes)
+        self.assertEqual(ctl.charge_limit(95, 100)["status"], "saved")
+        self.assertEqual(ctl.charge_limit(50, 55)["status"], "saved")
+        self.assertEqual(self.writes, [("stop", 100), ("start", 95),
+                                       ("start", 50), ("stop", 55)])
+
+    def test_charge_modes(self):
+        self.assertEqual(ctl.charge_limit(0, 0)["mode"], "Standard")
+        self.assertEqual(ctl.charge_limit(60, 80)["mode"], "Custom")
+        self.assertEqual(self.writes, [("mode", "Standard"), ("start", 60),
+                                       ("stop", 80), ("mode", "Custom")])
+
+    def test_charge_validation(self):
+        for values in [(49, 55), (80, 84), (70, 101), (-1, 75), (0, 85)]:
+            with self.assertRaises(ValueError):
+                ctl.charge_limit(*values)
+        self.set_value("mode", "[Adaptive] Standard")
+        self.assertEqual(ctl.charge_limit(60, 80)["status"], "unsupported")
+        (self.path / ctl.CHARGE_FILES["mode"]).unlink()
+        self.assertEqual(ctl.charge_limit(-1, -1)["status"], "unsupported")
+        self.assertFalse(self.writes)
+
+    def test_charge_rollback(self):
+        for silent in [True, False]:
+            def reject(path, key, value):
+                if key == "stop" and value == 80:
+                    if silent:
+                        return
+                    raise OSError("Firmware rejected the change")
+                self.write(path, key, value)
+
+            with patch.object(ctl, "write_charge", reject):
+                state = ctl.charge_limit(60, 80)
+            self.assertEqual((state["status"], state["start"], state["stop"]),
+                             ("failed", 70, 85))

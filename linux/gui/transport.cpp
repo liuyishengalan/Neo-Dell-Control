@@ -85,6 +85,8 @@ public:
     const QString name = "org.dellcontrol.Fans";
     auto call = QDBusMessage::createMethodCall(name, "/org/dellcontrol/Fans",
                                                name, method);
+    if (method == "Charge")
+      call << plan["start"].toInt() << plan["stop"].toInt();
     if (method == "Profile")
       call << plan["mode"].toString();
     if (method == "Start" || method == "Apply")

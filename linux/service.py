@@ -182,6 +182,19 @@ class Fans(dbus.service.Object):
         )
 
     @dbus.service.method(
+        NAME, in_signature="ii", out_signature="s", sender_keyword="sender"
+    )
+    def Charge(self, start, stop, sender=None):
+        start, stop = int(start), int(stop)
+        if self.active() or self.result.get("restore_failed"):
+            raise RuntimeError("Restore automatic fan control before changing charging")
+        if (start, stop) != (-1, -1):
+            if (start, stop) != (0, 0) and not ctl.valid_charge(start, stop):
+                raise ValueError("Invalid charge thresholds")
+            authorize(sender, MANAGE)
+        return json.dumps(ctl.charge_limit(start, stop))
+
+    @dbus.service.method(
         NAME, in_signature="", out_signature="s", sender_keyword="sender"
     )
     def Probe(self, sender=None):

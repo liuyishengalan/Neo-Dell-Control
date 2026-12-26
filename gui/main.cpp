@@ -566,7 +566,6 @@ public:
   }
 #endif
   Q_INVOKABLE void chargeLimit(int start, int stop) {
-#ifdef Q_OS_WIN
     const bool query = start == -1 && stop == -1;
     if (!chargeOperation.isEmpty() || busy() || !state.contains("active") ||
         state.value("active").toBool() || state.value("restore_failed").toBool())
@@ -578,10 +577,6 @@ public:
     emit updated();
     // Do not set pending: the State timer must keep collecting live samples.
     transport->send("Charge", {{"start", start}, {"stop", stop}});
-#else
-    Q_UNUSED(start)
-    Q_UNUSED(stop)
-#endif
   }
   Q_INVOKABLE void notifyInfo(const QString &text) {
     if (tray.isVisible())

@@ -39,6 +39,7 @@ case "$1" in
         for name in dell-control dell-control-dkms; do
             file="$name-$version-$release.$1.$arch.rpm"
             cp "$stage/rpm/RPMS/$arch/$file" "$out/"
+            [[ $(rpm -qp --qf '%{ARCH}' "$out/$file") == "$(uname -m)" ]]
             rpm -qpl "$out/$file"
             (cd "$stage/check" && rpm2cpio "$out/$file" | cpio -id --quiet)
         done

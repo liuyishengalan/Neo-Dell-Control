@@ -104,7 +104,7 @@ ApplicationWindow {
     property var fans: []
     readonly property var temps: Object.assign({}, d.temperatures_C || {}, s.temperatures_C || {})
     readonly property var sensors: Object.keys(temps).sort((a, b) => (Number(!a.startsWith("temp")) - Number(!b.startsWith("temp"))) || (a.startsWith("temp") ? Number(a.slice(4)) - Number(b.slice(4)) : a.localeCompare(b)))
-    readonly property var battery: Object.values(d.batteries || {})[0] || ({})
+    readonly property var battery: d.batteries?.BAT0 || Object.values(d.batteries || {})[0] || ({})
     readonly property var cpu: temps.temp1 ?? temps.coretemp
     readonly property var gpu: temps.gpu ?? temps.amdgpu ?? temps.nvidia ?? temps.nouveau ?? temps[sensors.find(k => d.sensor_labels?.[k] === "Video")]
     readonly property int peak: s.peak_C ?? Math.max(0, ...sensors.filter(k => k.startsWith("temp")).map(k => temps[k] || 0))
@@ -441,7 +441,7 @@ ApplicationWindow {
     readonly property bool readingCharge: backend.chargeOperation === "reading"
     function readCharge() {
         if (savingCharge || readingCharge) return;
-        if (!windows || page !== 3 || !online || running || unconfirmed) return;
+        if (page !== 3 || !online || running || unconfirmed) return;
         if (backend.busy) chargeRetry.restart();
         else backend.chargeLimit(-1, -1);
     }
@@ -2290,17 +2290,17 @@ ApplicationWindow {
             Rule {}
             Loader {
                 id: chargeEditor
-                active: batteryPage && root.windows && root.online && !root.running && !!root.charging.mode
+                active: batteryPage && root.online && !root.running && !!root.charging.mode
                 visible: active
                 Layout.fillWidth: true
                 sourceComponent: ChargeRange {}
             }
             Hint {
                 visible: !chargeEditor.active || root.charging.status === "failed"
-                text: batteryPage && root.windows && root.running ? root.words.ChargeIdle :
-                      batteryPage && root.windows && root.readingCharge ? root.words.ChargeLimit + " · " + root.words.Waiting + "…" :
-                      batteryPage && root.windows && root.charging.status === "unsupported" ? root.words.ChargeUnavailable :
-                      batteryPage && root.windows && root.charging.status === "failed" ? root.words.ChargeFailed :
+                text: batteryPage && root.running ? root.words.ChargeIdle :
+                      batteryPage && root.readingCharge ? root.words.ChargeLimit + " · " + root.words.Waiting + "…" :
+                      batteryPage && root.charging.status === "unsupported" ? root.words.ChargeUnavailable :
+                      batteryPage && root.charging.status === "failed" ? root.words.ChargeFailed :
                       batteryPage ? root.words.BatteryHealthHint : root.words.PowerHint
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
@@ -2559,6 +2559,17 @@ ApplicationWindow {
                         MenuItem {
                             text: root.words.Plans
                             onTriggered: root.page = 5
+                        }
+                        MenuItem {
+                            objectName: "linuxInstallMenu"
+                            visible: !root.windows
+                            height: visible ? implicitHeight : 0
+                            text: root.words.LinuxInstall
+                            enabled: !!root.d.linux_setup && typeof root.d.module === "boolean"
+                            onTriggered: {
+                                linuxHelp.full = true;
+                                linuxHelp.open();
+                            }
                         }
                         MenuItem {
                             text: root.words.Diagnostics
@@ -2973,12 +2984,26 @@ ApplicationWindow {
         anchors.centerIn: parent
         width: Math.min(840, root.width - 48)
         modal: true
-        title: root.words.LinuxHelp
+        title: full ? root.words.LinuxInstall : root.words.LinuxHelp
         standardButtons: Dialog.Close
         property string copied: ""
-        readonly property var guide: root.linuxGuide
+        property bool full: false
+        property string selected: ""
+        readonly property var targets: ["arch", "deb13", "ubuntu26.04", "fc44", "source"]
+        readonly property var labels: ["Arch Linux", "Debian 13", "Ubuntu 26.04", "Fedora 44", root.words.LinuxSource]
+        readonly property string target: selected || root.d.linux_setup?.target || "source"
+        readonly property var guide: root.windows ? null :
+            LinuxSetup.guide(root.d, root.s, Qt.application.version, root.unconfirmed, selected, full)
         readonly property var steps: guide?.steps || []
-        onClosed: copied = ""
+        onTargetChanged: {
+            copied = "";
+            stepScroll.contentItem.contentY = 0;
+        }
+        onClosed: {
+            copied = "";
+            selected = "";
+            full = false;
+        }
         Timer {
             id: copiedTimer
             interval: 1800
@@ -2989,7 +3014,8 @@ ApplicationWindow {
             RowLayout {
                 Head {
                     Layout.fillWidth: true
-                    text: linuxHelp.guide ? root.words[linuxHelp.guide.issue] :
+                    text: linuxHelp.full ? linuxHelp.labels[linuxHelp.targets.indexOf(linuxHelp.target)] + "  ·  " + (root.d.linux_setup?.cpu || "") :
+                          linuxHelp.guide ? root.words[linuxHelp.guide.issue] :
                           root.d.module && root.online ? root.words.Connected : root.words.Disconnected
                     color: linuxHelp.guide || !root.d.module || !root.online ? root.ink : root.green
                 }
@@ -3004,6 +3030,57 @@ ApplicationWindow {
                                (linuxHelp.guide.packaged ? "" : "/linux/README.md"))
                 }
             }
+            Rectangle {
+                id: distroTabs
+                visible: !!linuxHelp.guide?.showInstall
+                Layout.fillWidth: true
+                implicitHeight: 40
+                radius: 11
+                color: root.canvasTone
+                readonly property int current: linuxHelp.targets.indexOf(linuxHelp.target)
+                Rectangle {
+                    width: (parent.width - 6) / linuxHelp.targets.length
+                    height: parent.height - 6
+                    x: 3 + width * distroTabs.current
+                    y: 3
+                    radius: 8
+                    color: "#006bd6"
+                    Behavior on x {
+                        enabled: linuxHelp.opened && root.canAnimate
+                        NumberAnimation { duration: 155; easing.type: Easing.OutCubic }
+                    }
+                }
+                Row {
+                    anchors.fill: parent
+                    anchors.margins: 3
+                    Repeater {
+                        model: linuxHelp.targets
+                        delegate: Button {
+                            required property int index
+                            required property string modelData
+                            objectName: "linuxTab_" + modelData
+                            width: parent.width / linuxHelp.targets.length
+                            height: parent.height
+                            text: linuxHelp.labels[index]
+                            checked: index === distroTabs.current
+                            Accessible.role: Accessible.PageTab
+                            Accessible.checked: checked
+                            background: Rectangle {
+                                color: parent.hovered && !parent.checked ? root.soft : "transparent"
+                                border.color: parent.visualFocus ? root.accent : "transparent"
+                                radius: 8
+                            }
+                            contentItem: Txt {
+                                text: parent.text
+                                color: parent.checked ? "white" : root.ink
+                                font.weight: Font.DemiBold
+                                horizontalAlignment: Text.AlignHCenter
+                            }
+                            onClicked: linuxHelp.selected = modelData
+                        }
+                    }
+                }
+            }
             Hint {
                 Layout.fillWidth: true
                 visible: !!linuxHelp.guide
@@ -3012,55 +3089,68 @@ ApplicationWindow {
                       root.words.LinuxRetry
                 wrapMode: Text.Wrap
             }
-            Repeater {
-                model: linuxHelp.steps.length
-                delegate: Rectangle {
-                    id: step
-                    required property int index
-                    readonly property var entry: linuxHelp.steps[index]
-                    Layout.fillWidth: true
-                    implicitHeight: stepRow.implicitHeight + 18
-                    radius: 10
-                    color: root.canvasTone
-                    RowLayout {
-                        id: stepRow
-                        anchors.fill: parent
-                        anchors.margins: 9
-                        spacing: 10
-                        ColumnLayout {
+            ScrollView {
+                id: stepScroll
+                Layout.fillWidth: true
+                implicitHeight: Math.min(stepList.implicitHeight, root.height - 340)
+                contentWidth: availableWidth
+                clip: true
+                ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                ColumnLayout {
+                    id: stepList
+                    width: Math.max(0, stepScroll.availableWidth - stepScroll.ScrollBar.vertical.width)
+                    spacing: 8
+                    Repeater {
+                        model: linuxHelp.steps.length
+                        delegate: Rectangle {
+                            id: step
+                            required property int index
+                            readonly property var entry: linuxHelp.steps[index]
                             Layout.fillWidth: true
-                            Layout.leftMargin: 5
-                            spacing: 4
-                            Txt {
-                                Layout.fillWidth: true
-                                text: step.entry ? root.words[step.entry.label] : ""
-                                font.weight: Font.DemiBold
-                                wrapMode: Text.Wrap
-                            }
-                            TextEdit {
-                                Layout.fillWidth: true
-                                Layout.preferredWidth: 1
-                                readOnly: true
-                                selectByMouse: true
-                                wrapMode: TextEdit.Wrap
-                                textFormat: TextEdit.PlainText
-                                font.family: "monospace"
-                                font.pixelSize: 13
-                                text: step.entry?.command || ""
-                                color: root.muted
-                            }
-                        }
-                        Btn {
-                            objectName: "copyLinux" + step.index
-                            readonly property bool done: !!step.entry && linuxHelp.copied === step.entry.command
-                            glyph: done ? "check" : "copy"
-                            text: done ? root.words.CommandCopied : root.words.CopyCommand
-                            chosen: done
-                            onClicked: {
-                                if (!step.entry) return;
-                                root.backend.copy(step.entry.command);
-                                linuxHelp.copied = step.entry.command;
-                                copiedTimer.restart();
+                            implicitHeight: stepRow.implicitHeight + 18
+                            radius: 10
+                            color: root.canvasTone
+                            RowLayout {
+                                id: stepRow
+                                anchors.fill: parent
+                                anchors.margins: 9
+                                spacing: 10
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    Layout.leftMargin: 5
+                                    spacing: 4
+                                    Txt {
+                                        Layout.fillWidth: true
+                                        text: step.entry ? root.words[step.entry.label] : ""
+                                        font.weight: Font.DemiBold
+                                        wrapMode: Text.Wrap
+                                    }
+                                    TextEdit {
+                                        Layout.fillWidth: true
+                                        Layout.preferredWidth: 1
+                                        readOnly: true
+                                        selectByMouse: true
+                                        wrapMode: TextEdit.Wrap
+                                        textFormat: TextEdit.PlainText
+                                        font.family: "monospace"
+                                        font.pixelSize: 13
+                                        text: step.entry?.command || ""
+                                        color: root.muted
+                                    }
+                                }
+                                Btn {
+                                    objectName: "copyLinux" + step.index
+                                    readonly property bool done: !!step.entry && linuxHelp.copied === step.entry.command
+                                    glyph: done ? "check" : "copy"
+                                    text: done ? root.words.CommandCopied : root.words.CopyCommand
+                                    chosen: done
+                                    onClicked: {
+                                        if (!step.entry) return;
+                                        root.backend.copy(step.entry.command);
+                                        linuxHelp.copied = step.entry.command;
+                                        copiedTimer.restart();
+                                    }
+                                }
                             }
                         }
                     }

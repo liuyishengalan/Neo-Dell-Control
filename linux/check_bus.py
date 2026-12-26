@@ -40,6 +40,7 @@ def server():
             (fans.Apply, (plan,), "org.dellcontrol.fans"),
             (fans.Auto, (), "org.dellcontrol.fans"),
             (fans.Stop, (), "org.dellcontrol.fans"),
+            (fans.Charge, (65, 85), "org.dellcontrol.manage"),
             (fans.Profile, ("balanced",), "org.dellcontrol.manage"),
             (fans.ServiceTag, (), "org.dellcontrol.manage"),
         ]:
@@ -73,6 +74,9 @@ def server():
     fw.tables[2] = [0, 2300, 3600, 4100]
     with (
         patch.object(service, "authorize") as auth,
+        patch.object(control, "charge_limit", side_effect=lambda start, stop: dict(
+            start=start, stop=stop, status="ready" if start == -1 else "saved"
+        )),
         patch.object(control, "DEVICE", MagicMock()),
         patch.object(control, "port", return_value=fw),
         patch.object(
@@ -98,6 +102,7 @@ def server():
                 assert (control.LEVEL, 1, 3) in fw.commands
                 assert fw.commands.count((control.TAKE, 0, 0)) == 1
                 assert [c.args[1] for c in auth.call_args_list] == [
+                    service.MANAGE,
                     service.PROBE,
                     service.PROBE,
                     service.FAN_CONTROL,
@@ -130,8 +135,13 @@ if __name__ == "__main__":
                     break
                 except RuntimeError:
                     time.sleep(0.05)
-            assert client.request("Probe")["1"][-1] == 4300
+            import dbus
             import json
+            proxy = dbus.SystemBus().get_object(client.NAME, client.PATH)
+            charge = proxy.get_dbus_method("Charge", client.NAME)
+            assert json.loads(charge(-1, -1))["status"] == "ready"
+            assert json.loads(charge(65, 85)) == dict(start=65, stop=85, status="saved")
+            assert client.request("Probe")["1"][-1] == 4300
 
             if os.geteuid() == 0:
                 snapshot = client.request("Firmware")

@@ -30,6 +30,75 @@ def number(path):
     return int(value) if value and value.lstrip("-").isdigit() else None
 
 
+CHARGE_FILES = {
+    "start": "charge_control_start_threshold",
+    "stop": "charge_control_end_threshold",
+    "mode": "charge_types",
+}
+
+
+def valid_charge(start, stop):
+    return 50 <= start <= 95 and 55 <= stop <= 100 and stop - start >= 5
+
+
+def charge_state(path):
+    if not all((path / name).is_file() for name in CHARGE_FILES.values()):
+        return {"status": "unsupported"}
+    modes = (read(path / CHARGE_FILES["mode"]) or "").split()
+    active = [m[1:-1] for m in modes if m.startswith("[") and m.endswith("]")]
+    available = {m.strip("[]") for m in modes}
+    start = number(path / CHARGE_FILES["start"])
+    stop = number(path / CHARGE_FILES["stop"])
+    if len(active) != 1 or start is None or stop is None:
+        return {"status": "failed"}
+    if "Custom" not in available or not valid_charge(start, stop):
+        return {"status": "unsupported"}
+    return dict(status="ready", mode=active[0], standard="Standard" in available,
+                start=start, stop=stop, minStart=50, maxStart=95, minStop=55, maxStop=100)
+
+
+def write_charge(path, key, value):
+    (path / CHARGE_FILES[key]).write_text(f"{value}\n")
+
+
+def charge_limit(start, stop):
+    """Use the Dell primary battery interface only. Never accept a caller path."""
+    path = SYS / "class/power_supply/BAT0"
+    before = charge_state(path)
+    if (start, stop) == (-1, -1) or before["status"] != "ready":
+        return before
+    if (start, stop) == (0, 0) and before["standard"]:
+        target = {"mode": "Standard"}
+    elif valid_charge(start, stop):
+        # Widen before narrowing so the kernel never clamps an intermediate pair.
+        target = {"start": start, "stop": stop}
+        if start > before["stop"] - 5:
+            target = {"stop": stop, "start": start}
+        target["mode"] = "Custom"
+    else:
+        raise ValueError("Invalid charge thresholds")
+
+    changed = []
+    try:
+        for key, value in target.items():
+            if before[key] != value:
+                write_charge(path, key, value)
+                changed.append(key)
+        result = charge_state(path)
+        if all(result.get(key) == value for key, value in target.items()):
+            return dict(result, status="saved")
+    except OSError:
+        pass
+
+    # Restore completed writes in reverse order, then report actual firmware values.
+    for key in reversed(changed):
+        try:
+            write_charge(path, key, before[key])
+        except OSError:
+            pass
+    return dict(charge_state(path), status="failed")
+
+
 def battery(path):
     result = dict(
         status=read(path / "status"),

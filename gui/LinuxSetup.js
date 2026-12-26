@@ -1,20 +1,20 @@
 .pragma library
 
-// Only offer commands for a confirmed missing device or service. An empty
-// sample at startup, a monitor crash and a failed probe are separate states.
-function guide(data, session, version, recovery) {
+// An explicit menu request shows the full installation. Automatic help
+// stays limited to confirmed device or service issues.
+function guide(data, session, version, recovery, selected, full = false) {
     const info = data.linux_setup;
     if (!info || typeof data.module !== "boolean")
         return null;
     const driver = !data.module;
     const offline = !!session.service_unavailable;
     const outdated = session.active !== undefined && session.version < 4;
-    if (!driver && !offline && !outdated)
+    if (!full && !driver && !offline && !outdated)
         return null;
 
     const steps = [];
     const add = (label, command) => steps.push({label, command});
-    const target = info.target;
+    const target = selected || info.target;
     const cpu = info.cpu || "x86_64";
     const arm = cpu === "arm64" || cpu === "aarch64";
     const arch = arm ? "aarch64" : "x86_64";
@@ -30,31 +30,44 @@ function guide(data, session, version, recovery) {
         return "sudo apt install ./" + name + "_" + revision + "." + target + (arm ? "_arm64.deb" : "_amd64.deb");
     };
     const locked = recovery || session.active || session.restore_failed;
-    const showInstall = !locked && ((driver && !info.loaded) || outdated || (offline && !info.unit));
-    const issue = driver ? (info.loaded ? "DeviceMissing" : "DriverMissing") :
+    const showInstall = !locked && (full || (driver && !info.loaded) || outdated || (offline && !info.unit));
+    const issue = full ? "LinuxInstall" : driver ? (info.loaded ? "DeviceMissing" : "DriverMissing") :
                   offline ? "FanServiceOffline" : "FanServiceOld";
 
-    if (driver) {
-        if (locked || info.loaded) {
+    const serviceCommand = packaged ? install("dell-control") : "make gui && sudo make install";
+    if (full && !locked)
+        add("InstallService", serviceCommand);
+    if (driver || full) {
+        if (locked || (!full && info.loaded)) {
             add("CheckDevice", "ls -l /dev/dell-fan");
             add("KernelLogs", "journalctl -k -b --no-pager | grep -i dell_fan");
         } else {
-            add("LoadDriver", "sudo modprobe dell_fan");
-            add(packaged ? "InstallDriver" : "BuildDriver", packaged
-                ? install("dell-control-dkms") + " && sudo modprobe dell_fan"
-                : "make && sudo modprobe wmi && sudo insmod ./dell_fan.ko");
+            if (!full)
+                add("LoadDriver", "sudo modprobe dell_fan");
+            if (packaged) {
+                if (target === "arch")
+                    add("ArchHeaders", "sudo pacman -S --needed dkms linux-headers");
+                else if (target === "fc44")
+                    add("LinuxHeaders", 'sudo dnf install dkms "kernel-devel-$(uname -r)"');
+                else
+                    add("LinuxHeaders", 'sudo apt install dkms "linux-headers-$(uname -r)"');
+                add(full ? "LinuxDriver" : "InstallDriver",
+                    install("dell-control-dkms") + " && sudo modprobe dell_fan");
+            } else {
+                add(full ? "LinuxBuild" : "BuildDriver", "make && sudo modprobe wmi && sudo insmod ./dell_fan.ko");
+            }
         }
     }
-    if (offline || outdated) {
+    if (offline || outdated || full) {
         if (!locked) {
-            if (!info.unit || outdated)
-                add("InstallService", packaged ? install("dell-control")
-                                               : "make gui && sudo make install");
-            const action = outdated ? "restart" : "start";
-            add(outdated ? "RestartService" : "StartService",
-                "sudo systemctl daemon-reload && sudo systemctl " + action + " dell-control.service");
+            if (!full && (!info.unit || outdated))
+                add("InstallService", serviceCommand);
+            const restart = outdated || full;
+            add(restart ? "RestartService" : "StartService",
+                "sudo systemctl daemon-reload && sudo systemctl " + (restart ? "restart" : "start") + " dell-control.service");
         }
-        add("ServiceLogs", "journalctl -u dell-control.service -b -n 30 --no-pager");
+        if (!full || locked)
+            add("ServiceLogs", "journalctl -u dell-control.service -b -n 30 --no-pager");
     }
     return {issue, steps, packaged, showInstall, locked: !!locked};
 }
