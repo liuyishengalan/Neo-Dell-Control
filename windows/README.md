@@ -4,13 +4,13 @@ The Windows and Linux desktop builds use the same QML, Qt Quick components, tran
 
 ## Build and test
 
-Use Windows x64, Visual Studio 2022 with Desktop development with C++, CMake 3.21 or newer, .NET Framework 4.8 and an MSVC x64 Qt 6.5+ kit with Qt Quick, Quick Controls and Qt Tools. The optional tests also use Python 3. Run this from the repository root with the path to your Qt kit.
+Use Windows x64, Visual Studio 2022 with Desktop development with C++, CMake 3.21 or newer, .NET Framework 4.8 and an MSVC x64 Qt 6.5+ kit with Qt Quick, Quick Controls, XML, Concurrent and Qt Tools. The optional tests also use Python 3. Run this from the repository root with the path to your Qt kit.
 
 ```powershell
 .\windows\build.ps1 -QtDir C:\Qt\6.8.3\msvc2022_64 -Test
 ```
 
-Portable archives are written to `build/windows/`. For example, tag `v1.4.0` with packaging revision 1 produces `dell-control-1.4.0-1-windows-x86_64.zip`. Extract the entire archive and keep the bridge, Qt libraries and Support directory together. Each new version tag publishes both MSI and ZIP packages for x64 and ARM64 (beta), Linux desktop and DKMS packages, and a SHA-256 checksum list.
+Portable archives are written to `build/windows/`. For example, tag `v1.5.0` with packaging revision 1 produces `dell-control-1.5.0-1-windows-x86_64.zip`. Extract the entire archive and keep the bridge, Qt libraries and Support directory together. Each new version tag publishes both MSI and ZIP packages for x64 and ARM64 (beta), Linux desktop and DKMS packages, and a SHA-256 checksum list.
 
 ## Windows installer
 
@@ -22,7 +22,7 @@ Building an MSI requires a .NET 8 or 10 runtime on the build machine and the tar
 
 ```powershell
 .\windows\build.ps1 -QtDir C:\Qt\6.10.2\msvc2022_64 -Installer
-.\windows\installer.ps1 -Archive .\build\windows\dell-control-1.4.0-1-windows-x86_64.zip
+.\windows\installer.ps1 -Archive .\build\windows\dell-control-1.5.0-1-windows-x86_64.zip
 ```
 
 The `.msi` is saved alongside the ZIP. The setup wizard is in English. App language selection is unchanged. To build the experimental EXE instead, pass `-ISCC` with the path to the Inno Setup 6.7.4 compiler.
@@ -65,6 +65,12 @@ The Qt application retains the original administrator requirement for Dell Legac
 The Windows timer is off by default. **Max RPM** always uses 30 seconds. The optional heat alert accepts thresholds of 1–88 °C and counts samples strictly above the threshold during control below maximum. If the monitor loses a fan, the editor retains its settings and disables Start and Apply until the readings match the firmware tables. A lost connection during control requires recovery confirmation.
 
 The simulated bridge tests compile a separate executable using a test port. They cover direct RPM, initial levels, curves, live updates, explicit profile changes, watchdog expiry, thermal cutoff and failed recovery. They do not validate WMI on a physical laptop. Before replacing WPF, check monitoring, tray behavior, suspend/resume and BIOS recovery on the target Windows computer.
+
+## Advanced Menu
+
+Open **Advanced Menu** with **Ctrl+7**. The bridge reads Dell BIOS attributes from `root\dcim\sysman\biosattributes`. The controls reflect the current machine, including its supported values and read-only flags. Read the [display routing and power notes](../docs/dell-settings.md) before changing settings. Only the new **Power & graphics** card is locked by the risk notice. Each change has its own confirmation.
+
+**Check for updates** looks for a matching BIOS and comparable base drivers in the public Dell catalog. Select **Dell details** to review the package on Dell Support. This check is separate from the application updater.
 
 ## Sign-in and sleep
 

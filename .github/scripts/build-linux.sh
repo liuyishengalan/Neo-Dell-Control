@@ -48,6 +48,7 @@ case "$1" in
     *) exit 2 ;;
 esac
 test -x "$stage/check/usr/bin/dell-control-gui"
+test -f "$stage/check/usr/lib/dell-control/dell_settings.py"
 test -x "$stage/check/usr/bin/dell-control-support"
 test -e "$stage/check/usr/lib/systemd/system/dell-control.service"
 grep -Fx "PACKAGE_VERSION=\"$version\"" "$stage/check/usr/src/dell-control-$version/dkms.conf"

@@ -10,14 +10,14 @@ The desktop reports beta status when first shown. Monitoring depends on availabl
 
 ## Run the desktop application
 
-The Qt 6 desktop shares [its QML and C++ sources](../gui/) with the [Windows Qt build](../windows/README.md). Keep the complete checkout when building. From `DellControl/linux`, build with CMake, a C++17 compiler, Qt 6.5+ and Qt Declarative. On Arch Linux the relevant Qt packages are `qt6-base` and `qt6-declarative`. Use `qt6-wayland` where required by your desktop. Install `qt6-webengine` before building for the optional Dell Support helper. See the [Windows feature comparison](PARITY.md).
+The Qt 6 desktop shares [its QML and C++ sources](../gui/) with the [Windows Qt build](../windows/README.md). Keep the complete checkout when building. From `DellControl/linux`, build with CMake, a C++17 compiler, Qt 6.5+ with Declarative, XML and Concurrent, and the libarchive development files. Install `libarchive-dev` on Debian or Ubuntu and `libarchive-devel` on Fedora. On Arch the relevant packages are `libarchive`, `qt6-base` and `qt6-declarative`. Use `qt6-wayland` where required by your desktop. Install `qt6-webengine` before building for the optional Dell Support helper. See the [Windows feature comparison](PARITY.md).
 
 ```sh
 make gui
 ./build/dell-control-gui
 ```
 
-Run the GUI as your normal user. Keep the CLI and its Python modules together. The GUI starts the read-only CLI monitor as a child process and samples every two seconds. Charts show 60 samples. During control, the service provides fresh fan and temperature readings about once per second. Use Ctrl+1 through Ctrl+6 to switch pages. The menu offers languages and an animation toggle. Without the service you can monitor hardware and preview RPM curves using the driver's advertised range.
+Run the GUI as your normal user. Keep the CLI and its Python modules together. The GUI starts the read-only CLI monitor as a child process and samples every two seconds. Charts show 60 samples. During control, the service provides fresh fan and temperature readings about once per second. Use Ctrl+1 through Ctrl+7 to switch pages. The menu offers languages and an animation toggle. Without the service you can monitor hardware and preview RPM curves using the driver's advertised range.
 
 ## Connection help
 
@@ -36,22 +36,22 @@ Run commands from the download folder. Replace the sample version and revision w
 ### Debian 13
 
 ```sh
-sudo apt install ./dell-control_1.4.0-1.deb13_amd64.deb
-sudo apt install ./dell-control-dkms_1.4.0-1.deb13_amd64.deb
+sudo apt install ./dell-control_1.5.0-1.deb13_amd64.deb
+sudo apt install ./dell-control-dkms_1.5.0-1.deb13_amd64.deb
 ```
 
 ### Ubuntu 26.04
 
 ```sh
-sudo apt install ./dell-control_1.4.0-1.ubuntu26.04_amd64.deb
-sudo apt install ./dell-control-dkms_1.4.0-1.ubuntu26.04_amd64.deb
+sudo apt install ./dell-control_1.5.0-1.ubuntu26.04_amd64.deb
+sudo apt install ./dell-control-dkms_1.5.0-1.ubuntu26.04_amd64.deb
 ```
 
 ### Fedora 44
 
 ```sh
-sudo dnf install ./dell-control-1.4.0-1.fc44.x86_64.rpm
-sudo dnf install ./dell-control-dkms-1.4.0-1.fc44.x86_64.rpm
+sudo dnf install ./dell-control-1.5.0-1.fc44.x86_64.rpm
+sudo dnf install ./dell-control-dkms-1.5.0-1.fc44.x86_64.rpm
 ```
 
 ### Arch Linux
@@ -59,8 +59,8 @@ sudo dnf install ./dell-control-dkms-1.4.0-1.fc44.x86_64.rpm
 To build both packages locally, run `makepkg -s` as your normal user in the `linux/` directory. To use downloaded packages, run the install commands directly.
 
 ```sh
-sudo pacman -U ./dell-control-1.4.0-1-x86_64.pkg.tar.zst
-sudo pacman -U ./dell-control-dkms-1.4.0-1-x86_64.pkg.tar.zst
+sudo pacman -U ./dell-control-1.5.0-1-x86_64.pkg.tar.zst
+sudo pacman -U ./dell-control-dkms-1.5.0-1-x86_64.pkg.tar.zst
 ```
 
 ### Start the service
@@ -75,6 +75,12 @@ dell-control-gui
 ```
 
 Run the GUI as your regular desktop user. For monitoring only, launch `dell-control-gui` directly. If the connection is unavailable, open **Connection help** for diagnostic commands.
+
+## Advanced Menu
+
+Open **Advanced Menu** with **Ctrl+7**. After upgrading, return fan control to the BIOS, reload the systemd unit and restart `dell-control.service`. The service reads supported Dell settings through `dell-wmi-sysman` and can also read the Intel package limits exposed by powercap. These features do not require the optional fan module. The active user can read available settings. Polkit checks administrator authorization before any write, including for members of the fan group.
+
+The [settings reference](../docs/dell-settings.md) explains firmware dependencies, display connections and CPU power limits. **Check for updates** looks up BIOS versions in Dell’s public catalog. Driver results come from the local apt, DNF or pacman cache, which may be stale. Refresh it through your distribution’s normal update process.
 
 ## Set battery charging thresholds
 

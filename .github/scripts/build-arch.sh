@@ -14,6 +14,7 @@ app="dell-control-$suffix"
 driver="dell-control-dkms-$suffix"
 bsdtar -tf "$app" > build/app-files
 grep -Fx usr/bin/dell-control-gui build/app-files
+grep -Fx usr/lib/dell-control/dell_settings.py build/app-files
 grep -Fx usr/bin/dell-control-support build/app-files
 module="usr/src/dell-control-$version"
 bsdtar -xOf "$driver" "$module/dkms.conf" | grep -Fx "PACKAGE_VERSION=\"$version\""

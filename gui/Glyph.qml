@@ -11,6 +11,9 @@ Item {
     implicitWidth: size
     implicitHeight: size
     readonly property var codes: ({
+            lock: 0xE72E,
+            warning: 0xE7BA,
+            keyboard: 0xE765,
             home: 0xE80F,
             temperature: 0xE9CA,
             power: 0xE945,
@@ -29,6 +32,9 @@ Item {
             check: 0xE73E
         })
     readonly property var paths: ({
+            lock: "M4 9H16V18H4Z M6 9V6A4 4 0 0 1 14 6V9 M10 12V15",
+            warning: "M9 3Q10 1 11 3L19 17H1Z M10 7V11 M10 14V14.2",
+            keyboard: "M1 4H19V16H1Z M4 7H4.1 M7 7H7.1 M10 7H10.1 M13 7H13.1 M16 7H16.1 M4 10H4.1 M7 10H7.1 M10 10H10.1 M13 10H13.1 M16 10H16.1 M6 13H14",
             home: "M2 9L9 2.5Q10 1.5 11 2.5L18 9V17Q18 18 17 18H13V12H7V18H3Q2 18 2 17Z",
             temperature: "M7.5 11V4 A2.5 2.5 0 0 1 12.5 4V11 A4.25 4.25 0 1 1 7.5 11Z M10 7V14 M10 13A1 1 0 1 0 10.1 13 M15 4H17 M15 7H16.5 M15 10H17",
             power: "M11 1L4.5 11H9L8 19L15.5 8.5H11Z",

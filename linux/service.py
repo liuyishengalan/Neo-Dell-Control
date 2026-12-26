@@ -16,6 +16,7 @@ from gi.repository import GLib, GLibUnix
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import control as ctl
+import dell_settings
 from client import NAME, PATH, KEYS
 
 
@@ -74,6 +75,7 @@ class Fans(dbus.service.Object):
     def __init__(self, bus):
         super().__init__(bus, PATH)
         self.worker = None
+        self.settings_pending = self.settings_write = False
         self.owner = None
         self.heartbeat = None
         self.adapter = None
@@ -182,12 +184,45 @@ class Fans(dbus.service.Object):
         )
 
     @dbus.service.method(
+        NAME, in_signature="sss", out_signature="s", sender_keyword="sender",
+        async_callbacks=("respond", "reject")
+    )
+    def DellSettings(self, key, value, expected, respond, reject, sender=None):
+        args = tuple(map(str, (key, value, expected)))
+        write = any(args)
+        if (self.settings_pending or any(len(arg) > 48 for arg in args)
+                or (write and (not all(args) or self.active() or self.result.get("restore_failed")))):
+            raise RuntimeError("Dell settings unavailable")
+        self.settings_pending = True
+        self.settings_write = write
+
+        def complete(data, error):
+            self.settings_pending = self.settings_write = False
+            if error:
+                reject(error)
+            else:
+                respond(data)
+            return False
+
+        def perform():
+            try:
+                authorize(sender, MANAGE if write else PROBE)
+                data = json.dumps(dell_settings.request(*args))
+            except Exception as error:
+                GLib.idle_add(complete, None, error)
+            else:
+                GLib.idle_add(complete, data, None)
+
+        # Keep State and the fan session heartbeat responsive during polkit and WMI.
+        threading.Thread(target=perform, daemon=True).start()
+
+    @dbus.service.method(
         NAME, in_signature="ii", out_signature="s", sender_keyword="sender"
     )
     def Charge(self, start, stop, sender=None):
         start, stop = int(start), int(stop)
-        if self.active() or self.result.get("restore_failed"):
-            raise RuntimeError("Restore automatic fan control before changing charging")
+        if self.settings_pending or self.active() or self.result.get("restore_failed"):
+            raise RuntimeError("Charging settings unavailable")
         if (start, stop) != (-1, -1):
             if (start, stop) not in ((0, 0), ctl.EXPRESS) and not ctl.valid_charge(start, stop):
                 raise ValueError("Invalid charge thresholds")
@@ -261,8 +296,8 @@ class Fans(dbus.service.Object):
     )
     def Profile(self, mode, sender=None):
         authorize(sender, MANAGE)
-        if self.result.get("restore_failed"):
-            raise RuntimeError("Restore BIOS control before changing profiles")
+        if self.settings_write or self.result.get("restore_failed"):
+            raise RuntimeError("Finish BIOS operations before changing profiles")
         if self.active():
             if self.stop.is_set() or self.updates.full():
                 raise RuntimeError("Control change pending")
@@ -356,8 +391,8 @@ class Fans(dbus.service.Object):
     )
     def Start(self, raw, sender=None):
         args = decode(raw)
-        if self.result.get("restore_failed"):
-            raise RuntimeError("Restore BIOS control before starting another session")
+        if self.settings_write or self.result.get("restore_failed"):
+            raise RuntimeError("Finish BIOS operations before starting another session")
         if self.active():
             raise RuntimeError("A session is already running")
         authorize(sender, FAN_CONTROL)

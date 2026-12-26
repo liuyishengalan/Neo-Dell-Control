@@ -20,7 +20,7 @@ install:
 	if test -x build/dell-control-support; then install -Dm755 build/dell-control-support "$(DESTDIR)/usr/bin/dell-control-support"; fi
 	install -Dm755 dell-control "$(DESTDIR)/usr/lib/dell-control/dell-control"
 	ln -sfn ../lib/dell-control/dell-control "$(DESTDIR)/usr/bin/dell-control"
-	install -m644 service.py client.py control.py "$(DESTDIR)/usr/lib/dell-control/"
+	install -m644 service.py client.py control.py dell_settings.py "$(DESTDIR)/usr/lib/dell-control/"
 	install -Dm644 packaging/dell-control.desktop "$(DESTDIR)/usr/share/applications/dell-control.desktop"
 	install -Dm644 packaging/dell-control.service "$(DESTDIR)/usr/lib/systemd/system/dell-control.service"
 	install -Dm644 packaging/org.dellcontrol.Fans.conf "$(DESTDIR)/usr/share/dbus-1/system.d/org.dellcontrol.Fans.conf"

@@ -6,6 +6,7 @@ import QtCore
 import "ManualTargets.js" as ManualTargets
 import "LinuxSetup.js" as LinuxSetup
 import "Charging.js" as Charging
+import "DellSettings.js" as Dell
 
 ApplicationWindow {
     id: root
@@ -100,7 +101,7 @@ ApplicationWindow {
     palette.base: surface
     palette.highlight: accent
     font.pixelSize: 14
-    readonly property var pages: [root.words.Overview, root.words.FanControl, root.words.Temperatures, root.words.PowerAndBattery, root.words.DeviceAndSupport, root.words.Plans]
+    readonly property var pages: [root.words.Overview, root.words.FanControl, root.words.Temperatures, root.words.PowerAndBattery, root.words.DeviceAndSupport, root.words.Plans, root.words.DellSettings]
     readonly property var d: backend.data
     readonly property var s: backend.session
     property var fans: []
@@ -204,6 +205,7 @@ ApplicationWindow {
     onPageChanged: {
         showTag = false;
         if (page === 3) readCharge();
+        if (page === 6) readSettings();
         if (windows && page === 4)
             backend.startup("status");
     }
@@ -266,7 +268,7 @@ ApplicationWindow {
         if (!ready)
             return words.IncompleteFanData;
         if (!running)
-            return words.ProfileSwitchHint;
+            return page === 6 ? words.BiosFooter : words.ProfileSwitchHint;
         if (s.fixed_max)
             return windows ? words.MaximumActive : words.MaximumActive + " " + words.CutoffHint;
         return words.CutoffHint;
@@ -458,10 +460,25 @@ ApplicationWindow {
     readonly property var charging: backend.charge || ({})
     readonly property bool savingCharge: backend.chargeOperation === "writing"
     readonly property bool readingCharge: backend.chargeOperation === "reading"
+    readonly property bool settingsBusy: !!backend.settingsOperation
+    readonly property var dellInfo: backend.dellSettings || ({})
+    readonly property var entries: dellInfo.items || ({})
+    readonly property bool canEditBios: online && !running && !unconfirmed && !backend.busy &&
+                                        !settingsBusy && !savingCharge && !readingCharge
+    function readSettings() {
+        if (page !== 6 || !online || settingsBusy) return;
+        if (backend.busy || readingCharge || savingCharge) settingsRetry.restart();
+        else backend.configureDell("", "", "");
+    }
+    Timer {
+        id: settingsRetry
+        interval: 400
+        onTriggered: root.readSettings()
+    }
     function readCharge() {
         if (savingCharge || readingCharge) return;
         if (page !== 3 || !online || running || unconfirmed) return;
-        if (backend.busy) chargeRetry.restart();
+        if (backend.busy || settingsBusy) chargeRetry.restart();
         else backend.chargeLimit(-1, -1);
     }
     Timer {
@@ -476,7 +493,10 @@ ApplicationWindow {
             nextPower = lastPower = -1;
             awaitingWatts = false;
             afterProfile = null;
-        } else Qt.callLater(readCharge);
+        } else {
+            Qt.callLater(readCharge);
+            if (page === 6) Qt.callLater(readSettings);
+        }
     }
     function levels(k) {
         return backend.tables[k.slice(3)] || [];
@@ -699,7 +719,7 @@ ApplicationWindow {
         } else if (backend.trayAvailable) {
             evt.accepted = false;
             hide();
-        } else if (running || unconfirmed || savingCharge) {
+        } else if (running || unconfirmed || savingCharge || backend.settingsOperation === "writing") {
             evt.accepted = false;
             exitApp();
         }
@@ -2034,6 +2054,389 @@ ApplicationWindow {
             onClicked: root.backend.checkRelease(false)
         }
     }
+    component BiosGroup: Card {
+        id: group
+        required property bool keyboard
+        readonly property var available: (keyboard ? Dell.keyboard : Dell.hardware).filter(k => Dell.available(k, root.entries))
+        readonly property bool gated: !keyboard && available.length > 0 && !root.backend.powerConsent
+        property bool more: false
+        readonly property bool paged: !gated && available.length > 7
+        onPagedChanged: if (!paged) more = false
+        readonly property var ids: gated ? [] : !paged ? available :
+                                   more ? available.slice(5) : available.slice(0, 5)
+        readonly property bool hasVideo: !keyboard && !gated &&
+                (!!root.entries.graphics || !!root.entries.switchable || !!root.entries.direct)
+        readonly property bool compact: ids.length >= 7
+        Layout.fillHeight: true
+        Layout.preferredWidth: 1
+        ColumnLayout {
+            anchors.fill: parent
+            anchors.margins: 20
+            spacing: group.compact ? 5 : 8
+            RowLayout {
+                spacing: 10
+                Glyph {
+                    kind: group.keyboard ? "keyboard" : "cpu"
+                    size: 21
+                    tint: group.keyboard ? root.accent : root.violet
+                }
+                Head {
+                    Layout.fillWidth: true
+                    text: group.keyboard ? root.words.KeyControls : root.words.SystemControls
+                    font.pixelSize: group.hasVideo ? 17 : 18
+                    wrapMode: Text.Wrap
+                    maximumLineCount: 2
+                }
+                Btn {
+                    objectName: group.keyboard ? "" : "videoGuide"
+                    visible: group.hasVideo
+                    link: true
+                    glyph: "info"
+                    implicitHeight: 26
+                    horizontalPadding: 3
+                    text: root.words.VideoRoutes
+                    onClicked: routes.open()
+                }
+                Btn {
+                    objectName: group.keyboard ? "" : "relockPower"
+                    visible: !group.keyboard && root.backend.powerConsent && group.ids.length > 0
+                    enabled: root.backend.settingsOperation !== "writing"
+                    Accessible.name: root.words.RiskLock
+                    glyph: "lock"
+                    ToolTip.visible: hovered
+                    ToolTip.text: root.words.RiskLock
+                    implicitHeight: 26
+                    horizontalPadding: 6
+                    onClicked: root.backend.setPowerConsent(false)
+                }
+            }
+            Rule { Layout.topMargin: 4; Layout.bottomMargin: 2 }
+            ColumnLayout {
+                visible: group.gated
+                Layout.fillHeight: true
+                Layout.fillWidth: true
+                spacing: 9
+                Item { Layout.fillHeight: true }
+                RowLayout {
+                    spacing: 8
+                    Glyph { kind: "warning"; size: 18; tint: root.updateWarning }
+                    Txt {
+                        Layout.fillWidth: true
+                        text: root.words.RiskTitle
+                        font.weight: Font.DemiBold
+                        color: root.updateWarning
+                    }
+                }
+                Txt {
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    lineHeight: 1.15
+                    elide: Text.ElideNone
+                    text: root.words.RiskNotice
+                }
+                Hint {
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    elide: Text.ElideNone
+                    text: root.words.RiskSession
+                }
+                Item { Layout.fillHeight: true }
+                RowLayout {
+                    spacing: 7
+                    Layout.fillWidth: true
+                    OptionCheck {
+                        id: accepted
+                        objectName: group.keyboard ? "" : "riskCheck"
+                        text: root.words.RiskAccept
+                        checked: false
+                        onVisibleChanged: if (!visible) checked = false
+                    }
+                    Space {}
+                    Btn {
+                        objectName: group.keyboard ? "" : "riskReveal"
+                        primary: true
+                        text: root.words.RiskReveal
+                        enabled: group.gated && accepted.checked && root.online
+                        onClicked: if (enabled) root.backend.setPowerConsent(true)
+                    }
+                }
+            }
+            Repeater {
+                model: group.ids
+                delegate: RowLayout {
+                    id: line
+                    required property string modelData
+                    readonly property var spec: root.entries[modelData] || ({})
+                    readonly property var options: spec.options || []
+                    readonly property string label: Dell.title(modelData, root.words)
+                    readonly property bool writable: root.canEditBios && !spec.locked
+                    objectName: "row_" + modelData
+                    spacing: 8
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: group.compact ? 36 : 42
+                    Layout.maximumHeight: group.compact ? 44 : 56
+                    Layout.fillHeight: true
+                    Txt {
+                        text: line.label
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 195
+                        wrapMode: Text.Wrap
+                        maximumLineCount: 2
+                    }
+                    Choice {
+                        id: select
+                        objectName: "select_" + line.modelData
+                        Accessible.name: line.label
+                        visible: !line.spec.scale && !line.spec.locked
+                        enabled: line.writable
+                        implicitHeight: group.compact ? 33 : 36
+                        opacity: enabled ? 1 : 0.65
+                        Layout.preferredWidth: 175
+                        Layout.minimumWidth: 145
+                        // Keep the model independent of locale changes. ComboBox resets
+                        // selection to the first entry when its model is replaced.
+                        model: line.options
+                        currentIndex: line.options.indexOf(line.spec.current)
+                        displayText: Dell.display(line.modelData, line.spec.current, root.words, root.d.model)
+                        delegate: ItemDelegate {
+                            required property int index
+                            required property string modelData
+                            width: select.width
+                            highlighted: select.highlightedIndex === index
+                            text: Dell.display(line.modelData, modelData, root.words, root.d.model)
+                            contentItem: Txt { text: parent.text; color: parent.highlighted ? root.accent : root.ink }
+                            background: Rectangle { color: parent.highlighted ? root.soft : root.surface }
+                        }
+                        onActivated: i => {
+                            const next = line.options[i];
+                            currentIndex = Qt.binding(() => line.options.indexOf(line.spec.current));
+                            if (line.writable && next && next !== line.spec.current)
+                                biosDialog.review(line.modelData, next);
+                        }
+                    }
+                    Btn {
+                        objectName: "watts_" + line.modelData
+                        visible: !!line.spec.scale && !line.spec.locked
+                        enabled: line.writable
+                        implicitHeight: group.compact ? 33 : 36
+                        Accessible.name: line.label + "  " + text
+                        Layout.preferredWidth: 175
+                        text: Dell.watts(line.spec.current, line.spec) + " W"
+                        suffix: "next"
+                        onClicked: biosDialog.review(line.modelData, "")
+                    }
+                    ColumnLayout {
+                        visible: !!line.spec.locked
+                        spacing: 1
+                        Txt {
+                            Layout.alignment: Qt.AlignRight
+                            text: line.spec.scale ? Dell.watts(line.spec.current, line.spec) + " W"
+                                 : Dell.display(line.modelData, line.spec.current, root.words, root.d.model)
+                        }
+                        Hint {
+                            Layout.alignment: Qt.AlignRight
+                            font.pixelSize: 12
+                            text: root.words.DellReadOnly
+                        }
+                    }
+                }
+            }
+            Item { visible: !group.gated && !group.compact; Layout.fillHeight: true; Layout.preferredHeight: group.ids.length < 5 ? 28 : 0 }
+            Hint {
+                visible: !group.gated && group.ids.length === 0
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                horizontalAlignment: Text.AlignHCenter
+                text: root.words.DellNotExposed
+            }
+            Item { visible: !group.gated && !group.ids.length; Layout.fillHeight: true }
+            Hint {
+                visible: !group.keyboard && !group.paged && group.ids.length > 0 && group.ids.length <= 4
+                         && (!!root.entries.lid || !!root.entries.open)
+                text: root.words.LidHint
+                wrapMode: Text.Wrap
+                Layout.fillWidth: true
+                lineHeight: 1.15
+            }
+            RowLayout {
+                visible: group.paged
+                Layout.alignment: Qt.AlignHCenter
+                Btn {
+                    objectName: group.keyboard ? "" : "powerPrev"
+                    enabled: group.more
+                    glyph: "previous"
+                    implicitHeight: 28
+                    Accessible.name: root.words.DellPrevious
+                    onClicked: group.more = false
+                }
+                Hint { text: group.more ? "2 / 2" : "1 / 2" }
+                Btn {
+                    objectName: group.keyboard ? "" : "powerNext"
+                    enabled: !group.more
+                    glyph: "next"
+                    implicitHeight: 28
+                    Accessible.name: root.words.DellNext
+                    onClicked: group.more = true
+                }
+            }
+        }
+    }
+    component DellPage: ColumnLayout {
+        id: machine
+        readonly property var scan: root.backend.dellUpdates || ({})
+        readonly property var drivers: scan.drivers || []
+        readonly property bool scanning: scan.status === "checking"
+        readonly property bool hasFields: root.online && Object.keys(root.entries).length > 0
+        readonly property bool reading: root.backend.settingsOperation === "reading"
+        readonly property bool writing: root.backend.settingsOperation === "writing"
+        readonly property bool problem: ["failed", "unverified", "stale"].includes(root.dellInfo.status)
+        readonly property string stateText: {
+            if (!root.online) return root.words.Disconnected;
+            if (reading || !root.dellInfo.status) return root.words.BiosReading;
+            if (writing) return root.words.ApplyingChanges;
+            if (root.dellInfo.status === "failed") return root.words.BiosFailed;
+            if (root.dellInfo.status === "unverified") return root.words.BiosUnverified;
+            if (root.dellInfo.status === "stale") return root.words.BiosStale;
+            if (root.unconfirmed || root.running) return root.words.BiosIdleOnly;
+            if (root.dellInfo.pendingReboot) return root.words.BiosRestart;
+            if (root.dellInfo.status === "saved") return root.words.BiosVerified;
+            return root.words.BiosCapabilities;
+        }
+        spacing: 14
+        RowLayout {
+            Layout.fillWidth: true
+            Hint {
+                objectName: "biosStatus"
+                text: machine.stateText
+                color: machine.problem && !root.settingsBusy ? root.updateWarning :
+                       root.dellInfo.status === "saved" && !root.settingsBusy ? root.green : root.muted
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+            }
+            Btn {
+                objectName: "refreshDell"
+                text: root.words.BiosRefresh
+                glyph: "reset"
+                link: true
+                enabled: root.online && !root.settingsBusy && !root.backend.busy
+                         && !root.readingCharge && !root.savingCharge
+                onClicked: root.readSettings()
+            }
+        }
+        RowLayout {
+            visible: machine.hasFields
+            Layout.fillHeight: true
+            Layout.fillWidth: true
+            Layout.preferredHeight: 372
+            spacing: 16
+            BiosGroup { keyboard: true }
+            BiosGroup { keyboard: false }
+        }
+        Card {
+            visible: !machine.hasFields
+            Layout.fillHeight: true
+            Layout.preferredHeight: 372
+            ColumnLayout {
+                spacing: 14
+                anchors.centerIn: parent
+                width: parent.width * 0.75
+                Glyph { kind: "cpu"; tint: root.muted; size: 36; Layout.alignment: Qt.AlignHCenter }
+                Head {
+                    Layout.fillWidth: true
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.Wrap
+                    text: !root.online ? root.words.Disconnected : machine.reading || !root.dellInfo.status
+                          ? root.words.BiosReading : machine.problem ? root.words.BiosAccess : root.words.DellNotExposed
+                }
+                Hint {
+                    Layout.fillWidth: true
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.Wrap
+                    text: root.windows ? root.words.BiosWindowsSource : root.words.BiosLinuxSource
+                }
+            }
+        }
+        Card {
+            Layout.preferredHeight: 226
+            Layout.fillHeight: true
+            Layout.minimumHeight: 209
+            Layout.maximumHeight: 270
+            ColumnLayout {
+                anchors.fill: parent
+                anchors.margins: 20
+                spacing: 10
+                RowLayout {
+                    spacing: 10
+                    Glyph { kind: "shield"; tint: root.green; size: 21 }
+                    Head { Layout.fillWidth: true; text: root.words.DellUpdates }
+                    Btn {
+                        objectName: "scanDell"
+                        text: machine.scanning ? root.words.CheckingUpdates : root.words.CheckNow
+                        primary: true
+                        enabled: !machine.scanning && !updateDialog.locked
+                        onClicked: root.backend.checkDellUpdates()
+                    }
+                }
+                RowLayout {
+                    Layout.fillHeight: true
+                    Txt { text: "BIOS"; font.weight: Font.DemiBold; Layout.preferredWidth: 148 }
+                    Txt {
+                        objectName: "catalogBios"
+                        text: (machine.scan.current || root.d.bios || "—") +
+                              (machine.scan.latest && machine.scan.biosState !== "current" ? "   →   " + machine.scan.latest : "")
+                        color: machine.scan.biosState === "newer" ? root.accent : root.ink
+                    }
+                    Hint {
+                        Layout.leftMargin: 10
+                        Layout.fillWidth: true
+                        text: machine.scan.biosState === "newer" ? root.words.BiosAvailable :
+                              machine.scan.biosState === "current" ? root.words.BiosCurrent :
+                              machine.scan.latest ? root.words.BiosListed :
+                              machine.scan.status === "ready" ? root.words.DellNoCatalog : ""
+                    }
+                    Btn {
+                        objectName: "dellBiosLink"
+                        link: true
+                        suffix: "external"
+                        text: root.words.DellReleasePage
+                        visible: !!Dell.driverLink(machine.scan.release)
+                        onClicked: Qt.openUrlExternally(Dell.driverLink(machine.scan.release))
+                    }
+                }
+                Rule {}
+                RowLayout {
+                    Layout.fillHeight: true
+                    Txt { text: root.words.DellDrivers; font.weight: Font.DemiBold; Layout.preferredWidth: 148 }
+                    Hint {
+                        objectName: "catalogDrivers"
+                        Layout.fillWidth: true
+                        color: machine.drivers.length ? root.accent : root.muted
+                        text: machine.drivers.length ? root.words.DriverCount.replace("{0}", machine.drivers.length)
+                              : machine.scan.source ? root.words.NoDriverMatch :
+                              machine.scan.status === "ready" ? root.words.Unavailable : "—"
+                    }
+                    Btn {
+                        objectName: "showDrivers"
+                        link: true
+                        suffix: "next"
+                        text: root.words.DriverDetails
+                        visible: machine.drivers.length > 0
+                        onClicked: { driverList.number = 0; driverList.open(); }
+                    }
+                }
+                Hint {
+                    objectName: "catalogSource"
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    readonly property bool failed: ["offline", "failed"].includes(machine.scan.status)
+                    color: failed ? root.updateWarning : root.muted
+                    text: failed ? root.words.DellCheckFailed :
+                          machine.scan.status === "unavailable" ? root.words.DellNoCatalog :
+                          root.windows ? root.words.DellCatalogHint : root.words.LinuxCatalogHint
+                }
+            }
+        }
+    }
     component PlansPage: ColumnLayout {
         spacing: 14
         Card {
@@ -2160,11 +2563,7 @@ ApplicationWindow {
             ColumnLayout {
                 anchors.fill: parent
                 anchors.margins: 20
-                RowLayout {
-                    Head { text: root.words.Background }
-                    Space {}
-                    Hint { text: "Dell Control  " + Qt.application.version }
-                }
+                Head { text: root.words.Background }
                 RowLayout {
                     OptionCheck {
                         text: root.words.TrayAdapter
@@ -2218,7 +2617,7 @@ ApplicationWindow {
         readonly property bool usingRange: choice !== "" && target[0] > 0
         readonly property bool hasChanges: modes.includes(choice) && Charging.changed(limits, target)
         enabled: root.online && !root.running && !root.unconfirmed && !backend.busy &&
-                 !root.readingCharge && !root.savingCharge
+                 !root.readingCharge && !root.savingCharge && !root.settingsBusy
 
         function titleFor(mode) {
             return ({daily: root.words.ChargeDaily, desk: root.words.ChargeDesk, travel: root.words.ChargeTravel,
@@ -2659,7 +3058,7 @@ ApplicationWindow {
                     required property int index
                     required property string modelData
                     x: 14
-                    y: index === 4 ? desktop.height - 73 : 103 + (index === 5 ? 4 : index) * 51
+                    y: index === 4 ? desktop.height - 73 : 103 + (index > 4 ? index - 1 : index) * 51
                     width: 178
                     implicitHeight: 43
                     ToolTip.visible: hovered
@@ -2687,7 +3086,7 @@ ApplicationWindow {
                             }
                             Glyph {
                                 anchors.centerIn: parent
-                                kind: ["home", "", "temperature", "power", "info", "tune"][index]
+                                kind: ["home", "", "temperature", "power", "info", "tune", "cpu"][index]
                                 visible: index !== 1
                                 tint: parent.tone
                                 size: 19
@@ -3226,6 +3625,7 @@ ApplicationWindow {
                     }
                 }
                 PlansPage { objectName: "profilesPage" }
+                DellPage { objectName: "dellSettingsPage" }
             }
             RowLayout {
                 Rectangle {
@@ -3633,7 +4033,7 @@ ApplicationWindow {
         property int high: 0
         property string presetName: ""
         readonly property bool valid: root.online && !root.running && !root.unconfirmed && !backend.busy &&
-                                      !root.readingCharge && !root.savingCharge && !!root.charging.mode &&
+                                      !root.readingCharge && !root.savingCharge && !root.settingsBusy && !!root.charging.mode &&
                                       Charging.changed(root.charging, [low, high])
         function review(name, start, stop) {
             presetName = name;
@@ -3676,6 +4076,316 @@ ApplicationWindow {
             }
         }
         onAccepted: if (valid) backend.chargeLimit(low, high)
+    }
+    AppDialog {
+        id: routes
+        objectName: "videoRoutes"
+        modal: true
+        anchors.centerIn: parent
+        width: Math.min(604, root.width - 48)
+        padding: 22
+        readonly property bool allowed: root.online && root.backend.powerConsent
+        readonly property bool known: hybrid && Dell.isMB16250(root.d.model)
+        readonly property bool hybrid: !!(root.entries.graphics || root.entries.switchable)
+        readonly property bool external: Dell.available("direct", root.entries)
+        readonly property string mode: allowed ? Dell.routing(root.entries, root.words, root.d.model) : ""
+        onAllowedChanged: if (!allowed) close()
+        background: Rectangle { radius: 18; color: root.surface; border.color: root.edge }
+        contentItem: ColumnLayout {
+            spacing: 14
+            RowLayout {
+                spacing: 10
+                Glyph { kind: "gpu"; tint: root.accent; size: 21 }
+                Head { text: root.words.DisplayRouting; Layout.fillWidth: true }
+                Hint { visible: routes.known; text: "MB16250" }
+            }
+            Rectangle {
+                Layout.fillWidth: true
+                implicitHeight: currentRoute.implicitHeight + 24
+                radius: 10
+                color: root.soft
+                Txt {
+                    id: currentRoute
+                    objectName: "currentRoute"
+                    anchors.verticalCenter: parent.verticalCenter
+                    x: 14
+                    width: parent.width - 28
+                    text: root.words.VideoConfigured.replace("{0}", routes.mode)
+                    color: root.accent
+                    font.weight: Font.DemiBold
+                    wrapMode: Text.Wrap
+                }
+            }
+            Repeater {
+                model: !routes.allowed ? [] : [
+                    {show: routes.hybrid, name: root.words.HybridVideo,
+                     detail: routes.known ? root.words.RouteHybridPro : root.words.RouteHybrid},
+                    {show: routes.external || routes.known, name: routes.hybrid ? root.words.HybridDirect : root.words.ExternalDirect,
+                     detail: routes.known ? root.words.RouteDirectPro : root.words.RouteDirect},
+                    {show: routes.hybrid, name: routes.known ? root.words.MultiVideo : root.words.HybridOff,
+                     detail: routes.known ? root.words.RouteMultiPro : root.words.RouteNonHybrid}
+                ].filter(row => row.show)
+                delegate: ColumnLayout {
+                    required property var modelData
+                    Layout.fillWidth: true
+                    spacing: 4
+                    Txt {
+                        text: modelData.name
+                        font.weight: Font.DemiBold
+                        Layout.fillWidth: true
+                        wrapMode: Text.Wrap
+                    }
+                    Hint {
+                        text: modelData.detail
+                        Layout.fillWidth: true
+                        wrapMode: Text.Wrap
+                        lineHeight: 1.1
+                    }
+                }
+            }
+            Rule {}
+            Hint {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                text: routes.known ? root.words.RouteFixedPro : root.words.RouteModel
+            }
+            RowLayout {
+                Btn {
+                    visible: routes.known
+                    link: true
+                    text: root.words.DellReleasePage
+                    suffix: "external"
+                    onClicked: Qt.openUrlExternally("https://www.dell.com/support/manuals/en-bo/dell-pro-max-mb16250-laptop/dell-pro-max-16-plus-mb16250-edg/external-display-connection-mode?guid=guid-344c59dd-2d9c-4d7c-89bd-11fb2b02b2ad&lang=en-us")
+                }
+                Space {}
+                Btn { text: root.words.Close; onClicked: routes.close() }
+            }
+        }
+    }
+    AppDialog {
+        id: biosDialog
+        objectName: "biosReview"
+        modal: true
+        anchors.centerIn: parent
+        width: Math.min(486, root.width - 44)
+        padding: 23
+        background: Rectangle { radius: 18; color: root.surface; border.color: root.edge }
+        property string name: ""
+        property string expected: ""
+        property string choice: ""
+        readonly property var spec: root.entries[name] || ({})
+        readonly property bool limit: name === "pl1" || name === "pl2"
+        readonly property bool graphics: ["graphics", "switchable", "direct", "dock", "optimus"].includes(name)
+        readonly property bool needsConsent: Dell.hardware.includes(name)
+        readonly property bool accessible: !needsConsent || (root.online && root.backend.powerConsent)
+        onAccessibleChanged: if (!accessible && visible) reject()
+        readonly property var bounds: limit ? Dell.range(root.entries, name) : []
+        readonly property string nextValue: limit ? Dell.rawWatts(wattInput.text, root.entries, name) : choice
+        readonly property bool valid: root.canEditBios && Dell.canReview(name, root.backend.powerConsent, root.entries) &&
+                                      spec.current === expected && !spec.locked &&
+                                      !!nextValue && nextValue !== expected &&
+                                      (limit || !!spec.options?.includes(nextValue))
+        function review(key, value) {
+            if (!Dell.canReview(key, root.backend.powerConsent, root.entries) ||
+                !root.canEditBios || root.entries[key].locked) return;
+            name = key;
+            expected = String(spec.current);
+            choice = value;
+            wattInput.text = limit ? Dell.watts(expected, spec) : "";
+            open();
+        }
+        onOpened: if (limit) {
+            wattInput.forceActiveFocus();
+            wattInput.selectAll();
+        }
+        onAccepted: if (valid) root.backend.configureDell(name, nextValue, expected)
+        contentItem: ColumnLayout {
+            spacing: 16
+            RowLayout {
+                spacing: 10
+                Glyph { kind: biosDialog.graphics ? "gpu" : biosDialog.limit ? "cpu" : "shield"; tint: root.accent; size: 22 }
+                Head {
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    text: Dell.title(biosDialog.name, root.words)
+                }
+            }
+            Rectangle {
+                Layout.fillWidth: true
+                implicitHeight: 58
+                radius: 10
+                color: root.canvasTone
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 16
+                    anchors.rightMargin: 16
+                    spacing: 13
+                    Txt {
+                        text: biosDialog.limit ? Dell.watts(biosDialog.expected, biosDialog.spec) + " W" :
+                            Dell.display(biosDialog.name, biosDialog.expected, root.words, root.d.model)
+                        color: root.muted
+                        Layout.fillWidth: true
+                    }
+                    Glyph { kind: "next"; tint: root.muted; size: 15 }
+                    Txt {
+                        visible: !biosDialog.limit
+                        text: Dell.display(biosDialog.name, biosDialog.choice, root.words, root.d.model)
+                        color: root.accent
+                        font.weight: Font.DemiBold
+                        horizontalAlignment: Text.AlignRight
+                        Layout.fillWidth: true
+                    }
+                    TextField {
+                        id: wattInput
+                        objectName: "wattInput"
+                        visible: biosDialog.limit
+                        Accessible.name: Dell.title(biosDialog.name, root.words)
+                        Layout.preferredWidth: 115
+                        implicitHeight: 35
+                        color: root.ink
+                        font.pixelSize: 15
+                        inputMethodHints: Qt.ImhFormattedNumbersOnly
+                        maximumLength: 11
+                        selectByMouse: true
+                        horizontalAlignment: Text.AlignRight
+                        background: Rectangle {
+                            color: root.surface
+                            radius: 8
+                            border.color: !biosDialog.nextValue ? root.updateWarning : root.accent
+                        }
+                    }
+                    Txt { text: "W"; visible: biosDialog.limit }
+                }
+            }
+            Hint {
+                Layout.fillWidth: true
+                visible: biosDialog.limit
+                wrapMode: Text.Wrap
+                text: biosDialog.bounds.length ? root.words.PowerBounds
+                    .replace("{0}", Dell.watts(biosDialog.bounds[0], biosDialog.spec))
+                    .replace("{1}", Dell.watts(biosDialog.bounds[1], biosDialog.spec))
+                    .replace("{2}", Dell.watts(biosDialog.spec.step, biosDialog.spec)) : ""
+            }
+            Txt {
+                objectName: "displayChange"
+                Layout.fillWidth: true
+                visible: text.length > 0
+                wrapMode: Text.Wrap
+                elide: Text.ElideNone
+                lineHeight: 1.15
+                color: root.accent
+                text: biosDialog.graphics && biosDialog.accessible ?
+                      Dell.displayChange(biosDialog.name, biosDialog.choice, root.entries, root.words, root.d.model) : ""
+            }
+            Txt {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                elide: Text.ElideNone
+                lineHeight: 1.15
+                text: biosDialog.limit ? (root.windows ? root.words.PowerBiosReview : root.words.PowerRuntimeReview) :
+                      biosDialog.name === "direct" ? root.words.DirectReview :
+                      biosDialog.name === "dock" ? root.words.DockReview :
+                      biosDialog.name === "optimus" ? root.words.OptimusReview :
+                      biosDialog.graphics ? root.words.GraphicsReview :
+                      biosDialog.name === "lid" ? root.words.LidReview :
+                      biosDialog.name === "usb" ? root.words.PowerShareReview : root.words.SaveDellSetting
+            }
+            RowLayout {
+                spacing: 9
+                Space {}
+                Btn { text: root.words.Cancel; onClicked: biosDialog.reject() }
+                Btn {
+                    objectName: "applyBios"
+                    text: root.words.Apply
+                    primary: true
+                    enabled: biosDialog.valid
+                    onClicked: biosDialog.accept()
+                }
+            }
+        }
+    }
+    AppDialog {
+        id: driverList
+        objectName: "driverList"
+        modal: true
+        anchors.centerIn: parent
+        width: Math.min(685, root.width - 50)
+        padding: 23
+        property int number: 0
+        readonly property var entries: root.backend.dellUpdates?.drivers || []
+        readonly property int pages: Math.ceil(entries.length / 5)
+        background: Rectangle { radius: 18; color: root.surface; border.color: root.edge }
+        contentItem: ColumnLayout {
+            spacing: 14
+            RowLayout {
+                spacing: 10
+                Glyph { kind: "cpu"; tint: root.accent; size: 20 }
+                Head { text: root.words.DellDrivers; Layout.fillWidth: true }
+                Hint { text: root.backend.dellUpdates?.source || "" }
+            }
+            Hint {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                text: root.windows ? root.words.DriverHint : root.words.LinuxDriverHint
+            }
+            Repeater {
+                model: driverList.entries.slice(driverList.number * 5, driverList.number * 5 + 5)
+                delegate: ColumnLayout {
+                    required property var modelData
+                    Layout.fillWidth: true
+                    spacing: 5
+                    Rule { Layout.bottomMargin: 6 }
+                    RowLayout {
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 4
+                            Txt {
+                                text: modelData.name || ""
+                                Layout.fillWidth: true
+                                wrapMode: Text.Wrap
+                                maximumLineCount: 2
+                                font.weight: Font.DemiBold
+                            }
+                            Hint {
+                                Layout.fillWidth: true
+                                text: (modelData.current ? modelData.current + "   →   " : "") + modelData.latest
+                            }
+                        }
+                        Btn {
+                            visible: !!Dell.driverLink(modelData.release)
+                            text: root.words.DellReleasePage
+                            suffix: "external"
+                            link: true
+                            onClicked: Qt.openUrlExternally(Dell.driverLink(modelData.release))
+                        }
+                    }
+                }
+            }
+            RowLayout {
+                Btn {
+                    objectName: "driverPrev"
+                    visible: driverList.pages > 1
+                    enabled: driverList.number > 0
+                    glyph: "previous"
+                    Accessible.name: root.words.DellPrevious
+                    onClicked: --driverList.number
+                }
+                Hint {
+                    visible: driverList.pages > 1
+                    text: (driverList.number + 1) + " / " + driverList.pages
+                }
+                Btn {
+                    objectName: "driverNext"
+                    visible: driverList.pages > 1
+                    enabled: driverList.number + 1 < driverList.pages
+                    glyph: "next"
+                    Accessible.name: root.words.DellNext
+                    onClicked: ++driverList.number
+                }
+                Space {}
+                Btn { text: root.words.Close; onClicked: driverList.close() }
+            }
+        }
     }
     AppDialog {
         id: armNotice
@@ -3750,7 +4460,7 @@ ApplicationWindow {
         readonly property bool verified: ["ready", "blocked", "installFailed"].includes(phase)
         readonly property bool locked: phase === "restoring" || phase === "installing" || phase === "recovering"
         readonly property bool blocked: !root.online || root.unconfirmed || root.backend.busy ||
-                                        root.readingCharge || root.backend.syncing || root.quitting
+                                        root.readingCharge || root.settingsBusy || root.backend.syncing || root.quitting
         function openRelease() {
             Qt.openUrlExternally("https://github.com/liuyishengalan/Neo-Dell-Control/releases/tag/" + root.backend.releaseStatus);
         }

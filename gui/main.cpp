@@ -1,5 +1,6 @@
 #include "battery.h"
 #include "catalog.h"
+#include "dellcatalog.h"
 #include "productphoto.h"
 #include "transport.h"
 #include "update.h"
@@ -300,6 +301,21 @@ class Backend final : public QObject {
     emit releaseChanged();
     emit updated();
   }
+  // Consent is per running session. Disconnection also revokes it.
+  Q_PROPERTY(bool powerConsent READ hasPowerConsent NOTIFY settingsChanged)
+  bool acknowledgedRisk = false;
+  bool hasPowerConsent() const { return acknowledgedRisk; }
+  Q_PROPERTY(QVariantMap dellSettings MEMBER dellSettings NOTIFY settingsChanged)
+  Q_PROPERTY(QString settingsOperation MEMBER settingsOperation NOTIFY settingsChanged)
+  Q_PROPERTY(QVariantMap dellUpdates MEMBER dellUpdates NOTIFY dellUpdatesChanged)
+  DellCatalog::Scanner dellScanner;
+  QVariantMap dellSettings, dellUpdates;
+  QString settingsOperation;
+  void finishSettings(const QVariantMap &result) {
+    settingsOperation.clear();
+    dellSettings = result;
+    emit settingsChanged();
+  }
   Q_PROPERTY(QVariantMap charge MEMBER charge NOTIFY chargeChanged)
   Q_PROPERTY(QString chargeOperation MEMBER chargeOperation NOTIFY chargeChanged)
   QVariantMap charge;
@@ -387,6 +403,8 @@ class Backend final : public QObject {
 #ifdef Q_OS_LINUX
     state["service_unavailable"] = true;
 #endif
+    acknowledgedRisk = false;
+    finishSettings({});
     charge.clear();
     chargeAge.invalidate();
     chargeOperation.clear();
@@ -412,7 +430,7 @@ class Backend final : public QObject {
     if ((updater.locked() && method != "State") || (!handoff.isEmpty() && method != handoff))
       return;
     const bool action = method != "State" && method != "Probe";
-    if (action && (pending || chargeOperation == "writing"))
+    if (action && (pending || chargeOperation == "writing" || settingsOperation == "writing"))
       return;
     if (action) {
       pending = true;
@@ -431,6 +449,15 @@ class Backend final : public QObject {
   void receive(const QString &method, const QVariantMap &obj,
                const QString &error) {
     const bool action = method != "State" && method != "Probe";
+    if (method == "DellSettings") {
+      if (settingsOperation.isEmpty()) return;
+      if (!error.isEmpty())
+        finishSettings({{"status", "failed"}});
+      else if (obj.value("status") != "pending")
+        finishSettings(obj);
+      emit updated();
+      return;
+    }
     if (method == "Charge") {
       // Charge acknowledgements do not complete a pending fan command.
       if (chargeOperation.isEmpty())
@@ -489,6 +516,8 @@ class Backend final : public QObject {
         emit discovered();
       } else {
         state = obj;
+        if (method == "State" && state.contains("dell_settings") && !settingsOperation.isEmpty())
+          finishSettings(state.take("dell_settings").toMap());
         if (method == "State" && state.contains("charge"))
           finishCharge(state.take("charge").toMap());
         auto activeTables = obj.value("tables").toMap();
@@ -603,9 +632,38 @@ public:
                "-Command", QString::fromUtf8(script.readAll())});
   }
 #endif
+  Q_INVOKABLE void setPowerConsent(bool accept) {
+    if (accept && !state.contains("active")) return;
+    acknowledgedRisk = accept;
+    emit settingsChanged();
+  }
+  Q_INVOKABLE void configureDell(const QString &key, const QString &value, const QString &expected) {
+    const bool query = key.isEmpty() && value.isEmpty() && expected.isEmpty();
+    static const QStringList keyboard = {"light", "lightExt", "timeoutAc", "timeoutBattery",
+                                         "fnLock", "fnMode", "fnBehavior"};
+    if (!query && !acknowledgedRisk && !keyboard.contains(key)) return;
+    if ((!query && (key.isEmpty() || value.isEmpty() || expected.isEmpty() ||
+                    state.value("active").toBool() || state.value("restore_failed").toBool())) ||
+        !settingsOperation.isEmpty() || !chargeOperation.isEmpty() || busy() || !state.contains("active"))
+      return;
+    settingsOperation = query ? "reading" : "writing";
+    emit settingsChanged();
+    emit updated();
+    QVariantMap plan;
+    if (!query)
+      plan = {{"key", key}, {"value", value}, {"expected", expected}};
+    transport->send("DellSettings", plan);
+  }
+  Q_INVOKABLE void checkDellUpdates() {
+    if (dellUpdates.value("status") == "checking" || updater.locked())
+      return;
+    dellUpdates = {{"status", "checking"}};
+    emit dellUpdatesChanged();
+    dellScanner.start();
+  }
   Q_INVOKABLE void chargeLimit(int start, int stop) {
     const bool query = start == -1 && stop == -1;
-    if (!chargeOperation.isEmpty() || busy() || !state.contains("active") ||
+    if (!chargeOperation.isEmpty() || !settingsOperation.isEmpty() || busy() || !state.contains("active") ||
         state.value("active").toBool() || state.value("restore_failed").toBool())
       return;
     if (query && chargeAge.isValid() && chargeAge.elapsed() < 60000 && charge.value("status") != "failed")
@@ -642,7 +700,7 @@ public:
   Q_INVOKABLE void installUpdate() {
     if (!updater.ready() || !handoff.isEmpty())
       return;
-    if (busy() || syncing || !chargeOperation.isEmpty() || !state.contains("active") ||
+    if (busy() || syncing || !chargeOperation.isEmpty() || !settingsOperation.isEmpty() || !state.contains("active") ||
         state.value("restore_failed").toBool())
       return finishHandoff(false);
     handoff = state.value("active").toBool() ? "Stop" : "State";
@@ -1029,6 +1087,10 @@ public:
       emit sampled();
       emit updated();
     });
+    connect(&dellScanner, &DellCatalog::Scanner::finished, this, [this](const QVariantMap &result) {
+      dellUpdates = result;
+      emit dellUpdatesChanged();
+    });
     connect(transport, &Transport::reply, this, &Backend::receive);
     connect(transport, &Transport::sample, this,
             [this](const QVariantMap &sample) {
@@ -1063,8 +1125,10 @@ public:
                           {"machine", readings.value("machine")}};
               markOffline();
 #else
-              // The Linux monitoring subprocess is independent of D-Bus.
+              // The monitor is independent of D-Bus. Keep the fan session
+              // state, but require a fresh acknowledgement after a disconnect.
               readings.clear();
+              if (acknowledgedRisk) setPowerConsent(false);
 #endif
               message = error == "SensorTimeout" ? strings[error].toString() : error;
               emit sampled();
@@ -1089,7 +1153,7 @@ public:
   QVariantMap session() const { return state; }
   QVariantMap tables() const { return levels; }
   QString error() const { return message; }
-  bool busy() const { return pending || probing || chargeOperation == "writing" ||
+  bool busy() const { return pending || probing || chargeOperation == "writing" || settingsOperation == "writing" ||
                              !handoff.isEmpty() || updater.locked(); }
   Q_INVOKABLE void probe() {
     if (busy())
@@ -1112,6 +1176,8 @@ signals:
   void profileFinished(bool ok);
   void quickPlan(QString name);
   void releaseChanged();
+  void settingsChanged();
+  void dellUpdatesChanged();
   void chargeChanged();
   void browserImportRequested(bool openBrowser);
   void deviceChanged();
@@ -1178,7 +1244,10 @@ static int runDesktop(int argc, char **argv) {
         QMetaObject::invokeMethod(win, "configure",
                                   Q_ARG(QVariant, QVariant(4)));
       }
-      if (page == 6 || page == 7) {
+      // Keep numeric diagnostics and fan preview scenarios backward compatible.
+      if (app.arguments().last() == "dell") {
+        win->setProperty("page", 6);
+      } else if (page == 6 || page == 7) {
         win->setProperty("page", 1);
         if (page == 6)
           QMetaObject::invokeMethod(win, "review",

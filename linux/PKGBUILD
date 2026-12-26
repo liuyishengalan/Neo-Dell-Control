@@ -1,17 +1,17 @@
 pkgbase=dell-control
 pkgname=(dell-control dell-control-dkms)
-pkgver=1.4.0
+pkgver=1.5.0
 pkgrel=1
 arch=(x86_64 aarch64)
 license=(GPL-3.0-only)
-makedepends=(cmake qt6-declarative qt6-webengine)
+makedepends=(cmake libarchive qt6-declarative qt6-webengine)
 build() {
     cd "$startdir"
     make gui
 }
 package_dell-control() {
     pkgdesc="Dell fan monitoring and control with a Qt Quick GUI"
-    depends=(qt6-declarative python python-dbus python-gobject polkit systemd)
+    depends=(libarchive qt6-declarative python python-dbus python-gobject polkit systemd)
     optdepends=('dell-control-dkms: firmware fan control' 'qt6-webengine: embedded Dell warranty lookup')
     cd "$startdir"
     make DESTDIR="$pkgdir" install

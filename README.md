@@ -11,6 +11,7 @@ Dell Control is an independent Qt desktop app for monitoring hardware, controlli
 - **Tune each fan.** Choose a firmware level or, on supported configurations, set a target RPM. Edit a seven-point curve by dragging its points or using the arrow keys. Curves follow the hottest detected Dell temperature channel and use 3 °C of cooling hysteresis.
 - **Adjust a running session.** Apply new targets or change the timer without stopping control. Dell thermal profiles are separate and persist in the BIOS.
 - **Work in the background.** Check readings from the system tray and optionally receive a Windows notification when a temperature stays above your threshold. On Windows, enable **Start in tray at sign-in** in **Device & support** to start monitoring in the background. [Sign-in and sleep settings](windows/README.md#sign-in-and-sleep)
+- **Configure Dell firmware.** Open **Advanced Menu** with **Ctrl+7** to see the keyboard, lid, power and graphics settings exposed by this laptop. The same page checks for BIOS and driver updates on request. [Supported settings and display connections](docs/dell-settings.md)
 
 ## Profiles and power changes
 
@@ -18,7 +19,7 @@ Dell Control is an independent Qt desktop app for monitoring hardware, controlli
 2. Load a profile to edit it, or apply it to start or update a session. The tray menu applies saved profiles and thermal modes directly. If a thermal mode succeeds and a fan command fails, the new thermal mode can remain in effect.
 3. Choose a profile for each power source and enable automatic switching. Signing in or reconnecting the monitor sets the initial power source without starting a fan session. A later power change can start or replace a session without another prompt. Changing an assignment turns off switching until you confirm again.
 
-**Profiles** also controls the adapter wattage badge on the tray icon and charger notifications. Charger notifications show the wattage reported by firmware when available.
+Use **Profiles → Tray** to control the charger wattage badge and connection notifications. Charger notifications show the wattage reported by firmware when available.
 
 ## Power & battery
 
@@ -50,22 +51,22 @@ Select a screenshot to view it at full size.
 
 ## Getting started
 
-Choose your platform under [Releases](https://github.com/liuyishengalan/Neo-Dell-Control/releases). See [what changed in v1.4.0](docs/releases/v1.4.0.md). The following names illustrate version 1.4.0, packaging revision 1.
+Choose your platform under [Releases](https://github.com/liuyishengalan/Neo-Dell-Control/releases). See [what changed in v1.5.0](docs/releases/v1.5.0.md). The following names illustrate version 1.5.0, packaging revision 1.
 
 **ARM64 beta** is available as a [Windows cross-build](windows/README.md#arm64-beta) or a [native Linux build](linux/README.md#arm64-beta). The desktop displays a beta notice once per launch when the window first appears. Firmware support varies by model. On XPS 16 DX16263 BIOS 1.4.1, offline analysis found no nominal fan table and no forwarding of target RPM values. Expect monitoring only on this firmware. Physical ARM hardware has not been verified.
 
 | Platform | Desktop download |
 | --- | --- |
-| Windows x64 | `dell-control-1.4.0-1-windows-x86_64.msi` or `dell-control-1.4.0-1-windows-x86_64.zip` |
-| Windows ARM64 (beta) | `dell-control-1.4.0-1-windows-aarch64.msi` or `dell-control-1.4.0-1-windows-aarch64.zip` |
-| Arch Linux | `dell-control-1.4.0-1-x86_64.pkg.tar.zst` |
-| Arch Linux ARM64 (beta) | `dell-control-1.4.0-1-aarch64.pkg.tar.zst` |
-| Debian 13 | `dell-control_1.4.0-1.deb13_amd64.deb` |
-| Debian 13 ARM64 (beta) | `dell-control_1.4.0-1.deb13_arm64.deb` |
-| Ubuntu 26.04 | `dell-control_1.4.0-1.ubuntu26.04_amd64.deb` |
-| Ubuntu 26.04 ARM64 (beta) | `dell-control_1.4.0-1.ubuntu26.04_arm64.deb` |
-| Fedora 44 | `dell-control-1.4.0-1.fc44.x86_64.rpm` |
-| Fedora 44 ARM64 (beta) | `dell-control-1.4.0-1.fc44.aarch64.rpm` |
+| Windows x64 | `dell-control-1.5.0-1-windows-x86_64.msi` or `dell-control-1.5.0-1-windows-x86_64.zip` |
+| Windows ARM64 (beta) | `dell-control-1.5.0-1-windows-aarch64.msi` or `dell-control-1.5.0-1-windows-aarch64.zip` |
+| Arch Linux | `dell-control-1.5.0-1-x86_64.pkg.tar.zst` |
+| Arch Linux ARM64 (beta) | `dell-control-1.5.0-1-aarch64.pkg.tar.zst` |
+| Debian 13 | `dell-control_1.5.0-1.deb13_amd64.deb` |
+| Debian 13 ARM64 (beta) | `dell-control_1.5.0-1.deb13_arm64.deb` |
+| Ubuntu 26.04 | `dell-control_1.5.0-1.ubuntu26.04_amd64.deb` |
+| Ubuntu 26.04 ARM64 (beta) | `dell-control_1.5.0-1.ubuntu26.04_arm64.deb` |
+| Fedora 44 | `dell-control-1.5.0-1.fc44.x86_64.rpm` |
+| Fedora 44 ARM64 (beta) | `dell-control-1.5.0-1.fc44.aarch64.rpm` |
 
 On Linux, install the desktop package for monitoring. Manual fan control also requires the matching `dell-control-dkms` package or a compatible module already loaded. [Linux installation and service setup](linux/README.md#install-release-packages). Each release includes `SHA256SUMS.txt` for verifying the downloads.
 
@@ -103,7 +104,7 @@ If a command is rejected, Dell Control ends the session and attempts to return c
 
 Open **Device & support → About Dell Control → Check for updates**. Select a new version to read its GitHub release notes before downloading. **Skip this version** silences automatic reminders for that tag. A manual check still shows it and lets you resume reminders. Daily checks are optional and send no Service Tag, profile or sensor data.
 
-**Download** selects the matching platform, architecture and installation type. Dell Control checks the size and SHA-256 against GitHub release metadata. If no matching package has a digest, you can still read the notes and open GitHub. Windows packages for v1.4.0 are **unsigned**. The checksum verifies the downloaded bytes against GitHub. Publisher identity remains unverified.
+**Download** selects the matching platform, architecture and installation type. Dell Control checks the size and SHA-256 against GitHub release metadata. If no matching package has a digest, you can still read the notes and open GitHub. Windows packages for v1.5.0 are **unsigned**. The checksum verifies the downloaded bytes against GitHub. Publisher identity remains unverified.
 
 **Install** requires confirmation, a connected fan service or Windows bridge, and a successful handoff to BIOS control. After a successful update, the app restarts with manual fan control off.
 
@@ -111,13 +112,15 @@ Open **Device & support → About Dell Control → Check for updates**. Select a
 - **Windows portable** uses the matching ZIP and replaces only files tracked by the portable manifest. If replacement or startup fails, the updater attempts to restore the backup. Keep the entire ZIP together in a dedicated local folder. Updates stop if managed files have changed or new files conflict with yours.
 - **Linux** uses `pkexec` and the distribution's package manager. If an upgrade leaves the app missing, incomplete or replaced after a failure, Dell Control can request authorization to reinstall the exact previous release from GitHub. Recovery requires a matching package, network access and a working package manager. The optional DKMS driver is updated separately.
 
-**Coming from v1.3.0 portable?** Its updater installs an MSI. To stay portable, exit from the tray and extract the complete v1.4.0 ZIP into a new folder once. Update the launch-at-sign-in setting if the path changed. Later ZIP updates use that folder. Versions through v1.2.0 require a manual upgrade.
+**Coming from v1.3.0 portable?** Its updater installs an MSI. To stay portable, exit from the tray and extract the complete v1.5.0 ZIP into a new folder once. Update the launch-at-sign-in setting if the path changed. Later ZIP updates use that folder. Versions through v1.2.0 require a manual upgrade.
 
 ## Device information and privacy
 
 The desktop app stores daily capacity measurements locally in your user settings. It keeps up to 365 days per battery and uses a hashed identifier when available. A replacement battery with the same design capacity may share history if the system provides no unique battery ID.
 
 Dell Control hides the last four characters of the Service Tag by default. Click the tag to reveal it. The copy button copies the complete value.
+
+**Advanced Menu → Check for updates** uses Dell’s public PC catalog. The app selects a catalog by system SKU and compares versions locally. It sends neither the Service Tag nor device hardware IDs. Windows matches installed drivers against Dell packages. Linux checks the local distribution package cache. This check never installs firmware or drivers.
 
 **Device & support → Sync with Dell** sends the Service Tag to Dell Support to look up the model, product image and warranty. The app updates the warranty only when it can verify an explicit expiration date. Results are stored under `%LOCALAPPDATA%\DellControl\Devices`. Sync is optional.
 

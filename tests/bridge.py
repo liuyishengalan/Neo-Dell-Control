@@ -116,6 +116,103 @@ class BridgeTest(unittest.TestCase):
         self.assertIn("error", self.send("Start", level=["1=1"]))
         self.assertIn("error", self.send("Auto"))
 
+    def dell(self, **changes):
+        reply = self.send("DellSettings", **changes)
+        if "error" in reply:
+            return reply
+        self.assertEqual(reply["result"]["status"], "pending")
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            data = self.send("State")["result"]
+            if "dell_settings" in data:
+                return data["dell_settings"]
+            time.sleep(.02)
+        self.fail("Dell settings operation timed out")
+
+    def test_settings_model_and_dependencies(self):
+        self.launch(TEST_BASIC_BIOS="1")
+        first = self.dell()["items"]
+        self.assertNotIn("graphics", first)
+        self.assertNotIn("direct", first)
+        self.assertNotIn("usb", first)
+        self.assertNotIn("pl1", first)
+        self.assertIn("Never", first["timeoutAc"]["options"])
+        self.assertIn("fnMode", first)
+        result = self.dell(key="fnLock", value="Disabled", expected="Enabled")
+        self.assertEqual(result["status"], "saved")
+        self.assertNotIn("fnMode", result["items"])
+        self.assertEqual(self.dell(key="fnLock", value="Enabled", expected="Enabled")["status"], "stale")
+        self.assertEqual(self.dell(key="light", value="Disabled", expected="Auto")["status"], "saved")
+        self.assertIn("error", self.dell(key="timeoutBattery", expected="1m", value="Never"))
+        self.assertIn("error", self.dell(key="graphics", expected="Enabled", value="Disabled"))
+        self.assertIn("error", self.dell(key="AdminPassword", expected="", value="test"))
+        self.assertIn("error", self.dell(key="lid", expected="Enabled", value="Disabled", extra=1))
+        self.assertTrue(self.dell(key="lid", expected="Enabled", value="Disabled")["items"]["open"]["locked"])
+
+    def test_settings_readback_and_limits(self):
+        self.launch(TEST_LOCKED_USB="1")
+        self.assertTrue(self.dell()["items"]["usb"]["locked"])
+        self.assertIn("error", self.dell(key="usb", value="Disabled", expected="Enabled"))
+        self.assertIn("error", self.dell(key="light", value="Extreme", expected="Auto"))
+        self.assertIn("error", self.dell(key="light", value="Bright\n", expected="Auto"))
+        self.assertEqual(self.dell(key="graphics", value="Disabled", expected="Enabled")["status"], "saved")
+        for value in ["0", "-1000", "34001", "035000", "100000", "66000", "3e4"]:
+            self.assertIn("error", self.dell(key="pl1", value=value, expected="35000"))
+        self.assertIn("error", self.dell(key="pl2", value="20000", expected="65000"))
+        self.assertEqual(self.dell(key="pl1", value="36500", expected="35000")["items"]["pl1"]["current"], "36500")
+
+    def test_hybrid_and_direct_are_separate(self):
+        self.launch()
+        changed = self.dell(key="direct", value="Disabled", expected="Enabled")
+        self.assertEqual(changed["items"]["graphics"]["current"], "Enabled")
+        self.assertEqual(changed["items"]["direct"]["current"], "Disabled")
+        disabled = self.dell(key="graphics", value="Disabled", expected="Enabled")
+        self.assertNotIn("direct", disabled["items"])
+        self.assertIn("error", self.dell(key="direct", value="Enabled", expected="Disabled"))
+        restored = self.dell(key="graphics", value="Enabled", expected="Disabled")
+        self.assertEqual(restored["items"]["direct"]["current"], "Disabled")
+
+    def test_standalone_external_route(self):
+        self.launch(TEST_DIRECT_ONLY="1")
+        fields = self.dell()["items"]
+        self.assertNotIn("graphics", fields)
+        self.assertEqual(self.dell(key="direct", value="Disabled", expected="Enabled")["status"], "saved")
+
+    def test_other_graphics_controls(self):
+        self.launch(TEST_LEGACY_GRAPHICS="1")
+        items = self.dell()["items"]
+        self.assertIn("switchable", items)
+        self.assertNotIn("graphics", items)
+        self.assertNotIn("direct", items)
+        self.assertEqual(self.dell(key="dock", value="Disabled", expected="Enabled")["status"], "saved")
+        items = self.dell(key="switchable", value="Disabled", expected="Enabled")["items"]
+        self.assertNotIn("dock", items)
+        self.assertEqual(items["optimus"]["current"], "Enabled")
+        self.assertIn("error", self.dell(key="dock", value="Enabled", expected="Disabled"))
+
+    def test_settings_do_not_guess_units_or_ignore_rejection(self):
+        self.launch(TEST_PL_LABEL="Power Limit", TEST_REJECT_SETTING="1")
+        self.assertNotIn("pl1", self.dell()["items"])
+        result = self.dell(key="usb", value="Disabled", expected="Enabled")
+        self.assertEqual(result["status"], "unverified")
+        self.assertEqual(result["items"]["usb"]["current"], "Enabled")
+
+    def test_bios_queue_excludes_conflicts(self):
+        self.launch(TEST_SETTINGS_DELAY_MS="550")
+        self.assertEqual(self.send("DellSettings")["result"]["status"], "pending")
+        self.assertIn("error", self.send("Charge", start=-1, stop=-1))
+        self.assertTrue(self.send("Start", level=["1=1"])["result"]["active"])
+        time.sleep(.7)
+        data = self.send("State")["result"]
+        self.assertTrue(data["active"])
+        self.assertEqual(data["dell_settings"]["status"], "ready")
+        self.assertIn("error", self.dell(key="light", value="Dim", expected="Auto"))
+        self.assertFalse(self.send("Stop")["result"]["active"])
+        self.send("DellSettings", key="light", value="Dim", expected="Auto")
+        self.assertIn("error", self.send("Start", level=["1=1"]))
+        self.assertIn("error", self.send("Profile", mode="quiet"))
+        self.assertIn("error", self.send("Charge", start=60, stop=80))
+
     def charge(self, low, high):
         reply = self.send("Charge", start=low, stop=high)
         if "error" in reply:

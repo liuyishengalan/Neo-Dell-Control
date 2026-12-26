@@ -65,6 +65,26 @@ def server():
             assert (
                 rules.findtext("allow_any") == rules.findtext("allow_inactive") == "no"
             )
+        # DellSettings authorizes asynchronously. Only private test-bus calls
+        # reach this service, and the real settings provider is never used.
+        with patch.object(service.dell_settings, "request") as access:
+            for args, action in [(("", "", ""), service.PROBE), (("direct", "Enabled", "Disabled"), service.MANAGE)]:
+                check.reset_mock()
+                results, rejected = [], []
+                fans.DellSettings(*args, results.append, rejected.append, sender=":1.42")
+                deadline = time.monotonic() + 3
+                while fans.settings_pending and time.monotonic() < deadline:
+                    GLib.MainContext.default().iteration(False)
+                    time.sleep(.005)
+                assert len(rejected) == 1 and not results
+                assert rejected[0].get_dbus_name() == client.NAME + ".Denied"
+                assert not fans.settings_write and not fans.settings_pending
+                check.assert_called_once()
+                opts = check.call_args.args[0]
+                assert opts[opts.index("--action-id") + 1] == action
+                assert opts[opts.index("--system-bus-name") + 1] == ":1.42"
+                assert ("--allow-user-interaction" in opts) == (action == service.MANAGE)
+            access.assert_not_called()
         device.open.assert_not_called()
         profile.assert_not_called()
         read_file.assert_not_called()
@@ -75,6 +95,9 @@ def server():
     fw.tables[2] = [0, 2300, 3600, 4100]
     with (
         patch.object(service, "authorize") as auth,
+        patch.object(service.dell_settings, "request", side_effect=lambda key, value, expected: dict(
+            status="saved" if key else "ready", key=key, value=value
+        )),
         patch.object(control, "charge_limit", side_effect=lambda start, stop: dict(
             start=start, stop=stop, status="ready" if start == -1 else "saved"
         )),
@@ -103,6 +126,8 @@ def server():
                 assert (control.LEVEL, 1, 3) in fw.commands
                 assert fw.commands.count((control.TAKE, 0, 0)) == 1
                 assert [c.args[1] for c in auth.call_args_list] == [
+                    service.PROBE,
+                    service.MANAGE,
                     service.MANAGE,
                     service.MANAGE,
                     service.PROBE,
@@ -140,6 +165,9 @@ if __name__ == "__main__":
             import dbus
             import json
             proxy = dbus.SystemBus().get_object(client.NAME, client.PATH)
+            settings = proxy.get_dbus_method("DellSettings", client.NAME)
+            assert json.loads(settings("", "", ""))["status"] == "ready"
+            assert json.loads(settings("light", "Bright", "Dim")) == dict(status="saved", key="light", value="Bright")
             charge = proxy.get_dbus_method("Charge", client.NAME)
             assert json.loads(charge(-1, -1))["status"] == "ready"
             assert json.loads(charge(65, 85)) == dict(start=65, stop=85, status="saved")
@@ -167,6 +195,12 @@ if __name__ == "__main__":
                 level=["2=2"], rpm=["1=3100"], curve=[], level_curve=[], seconds=30
             )
             assert client.request("Start", plan)["active"]
+            try:
+                settings("graphics", "Disabled", "Enabled")
+            except dbus.exceptions.DBusException as error:
+                assert "Dell settings unavailable" in str(error)
+            else:
+                raise AssertionError("Settings write allowed during an active fan session")
             for _ in range(30):
                 state = client.request("State")
                 if "fans" in state:

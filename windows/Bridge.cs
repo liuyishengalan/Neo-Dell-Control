@@ -24,8 +24,10 @@ sealed class Bridge : IDisposable {
     static readonly JavaScriptSerializer json = new JavaScriptSerializer();
     readonly Stopwatch clock = Stopwatch.StartNew();
     readonly Charge charge = new Charge();
-    Task<Map> chargeJob;
-    bool writingCharge;
+    readonly DellSettings settings = new DellSettings();
+    Task<Map> biosJob;
+    string resultKey;
+    bool writingBios;
     int lastSource = -1;
     readonly Map machine = new Map();
     readonly Power power = new Power();
@@ -319,8 +321,8 @@ sealed class Bridge : IDisposable {
                 if (port == null) port = new Port();
                 readings = port.Sample();
                 // Avoid a synchronous query to the same BIOS attribute provider
-                // while it is processing a charge operation.
-                if (now >= nextProfile && chargeJob == null) {
+                // while it is processing another BIOS attribute operation.
+                if (now >= nextProfile && biosJob == null) {
                     nextProfile = now + 30000;
 #if CHECK
                     profile = "balanced";
@@ -473,7 +475,7 @@ sealed class Bridge : IDisposable {
         // A suspended UI may return after the guard has already restored BIOS
         // control. Consume every buffered line, including EOF, before replying.
         Drain(false, guard != null && guard.HasExited);
-        if (writingCharge && method != "State" && method != "Diagnostics" && method != "ServiceTag")
+        if (writingBios && method != "State" && method != "Diagnostics" && method != "ServiceTag")
             throw new IOException(L.Get("InvalidSettings"));
         if (method == "State") {
             if (guard != null) {
@@ -481,16 +483,26 @@ sealed class Bridge : IDisposable {
                 else if (!guard.HasExited) guard.StandardInput.WriteLine("beat");
             }
             Poll();
+        } else if (method == "DellSettings") {
+            bool query = plan.Count == 0;
+            if (biosJob != null || (!query && (guard != null || restoreFailed)))
+                throw new IOException(L.Get("InvalidSettings"));
+            resultKey = "dell_settings";
+            biosJob = Task.Run(() => query ? settings.Request(plan) :
+                WithIdleGate(() => settings.Request(plan)));
+            writingBios = !query;
+            return new Map {{"status", "pending"}};
         } else if (method == "Charge") {
-            if (guard != null || restoreFailed || chargeJob != null)
+            if (guard != null || restoreFailed || biosJob != null)
                 throw new IOException(L.Get("InvalidSettings"));
             int low = (int)plan["start"], high = (int)plan["stop"];
             bool query = low == -1 && high == -1;
             // Only read-only discovery can overlap fan commands. All writes
             // hold the same cross-process gate as the fan guard, on one thread.
-            chargeJob = Task.Run(() => query ? charge.Request(low, high) :
+            resultKey = "charge";
+            biosJob = Task.Run(() => query ? charge.Request(low, high) :
                 WithIdleGate(() => charge.Request(low, high)));
-            writingCharge = !query;
+            writingBios = !query;
             return new Map {{"status", "pending"}};
         } else if (method == "ServiceTag") {
             if (String.IsNullOrEmpty(Wmi.Tag))
@@ -547,21 +559,21 @@ sealed class Bridge : IDisposable {
         if (adapter > 0) state["adapter_W"] = adapter;
         // Keep the pipe ordered. Only the main thread publishes a completed
         // operation, exactly once, without holding up samples or heartbeats.
-        if (method == "State" && chargeJob != null && chargeJob.IsCompleted) {
-            try { state["charge"] = chargeJob.GetAwaiter().GetResult(); }
+        if (method == "State" && biosJob != null && biosJob.IsCompleted) {
+            try { state[resultKey] = biosJob.GetAwaiter().GetResult(); }
             catch (Exception ex) {
-                state["charge"] = new Map {{"status", "failed"}, {"error", ex.Message}};
+                state[resultKey] = new Map {{"status", "failed"}, {"error", ex.Message}};
             }
-            chargeJob = null;
-            writingCharge = false;
+            biosJob = null;
+            writingBios = false;
         }
         return state;
     }
     public void Dispose() {
         try {
             Stop();
-            if (writingCharge) {
-                try { chargeJob.GetAwaiter().GetResult(); } catch { }
+            if (writingBios) {
+                try { biosJob.GetAwaiter().GetResult(); } catch { }
             }
         } finally {
             if (port != null) port.Dispose();

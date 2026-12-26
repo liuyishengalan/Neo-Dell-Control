@@ -30,6 +30,13 @@ TestCase {
         property var charge: ({})
         property var batteryHistory: []
         property string chargeOperation: ""
+        property bool powerConsent: false
+        function setPowerConsent(accept) { powerConsent = accept; }
+        property string settingsOperation: ""
+        property var dellSettings: ({})
+        property var dellUpdates: ({})
+        function configureDell(key, value, expected) { requests.push(["config", key, value, expected]); }
+        function checkDellUpdates() { requests.push("dellUpdates"); }
         signal quickPlan(string name)
         signal profileFinished(bool ok)
         property var requests: []
@@ -82,6 +89,10 @@ TestCase {
         mock.charge = {};
         mock.batteryHistory = [];
         mock.chargeOperation = "";
+        mock.settingsOperation = "";
+        mock.powerConsent = false;
+        mock.dellSettings = {};
+        mock.dellUpdates = {};
         mock.requests = [];
         mock.notification = "";
         mock.data = {model: "Test", bios: "1", module: true, ac_online: true,
@@ -104,6 +115,227 @@ TestCase {
     function sample(changes) {
         mock.data = Object.assign({}, mock.data, changes);
         mock.sampled();
+    }
+    function biosFields(full) {
+        const binary = () => ({current:"Enabled", options:["Disabled", "Enabled"]});
+        const timeout = () => ({current:"1m", options:["5s","10s","15s","30s","1m","5m","15m","Never"]});
+        const fields = {light:{current:"Auto",options:["Disabled","Dim","Bright","Auto"]},
+            timeoutAc:timeout(), timeoutBattery:timeout(), fnLock:binary(),
+            fnMode:{current:"EnableSecondary",options:["DisableStandard","EnableSecondary"]},
+            lid:binary(), open:binary()};
+        if (full) {
+            fields.usb = binary();
+            fields.graphics = binary();
+            fields.direct = binary();
+            fields.pl1 = {current:"35000",scale:1000,min:10000,max:95000,step:125};
+            fields.pl2 = {current:"65000",scale:1000,min:10000,max:95000,step:125};
+        }
+        return {items:fields, status:"ready"};
+    }
+    function test_biosReview() {
+        mock.dellSettings = biosFields(false);
+        win.page = 6;
+        win.show();
+        const page = findChild(win, "dellSettingsPage");
+        tryVerify(() => page.visible);
+        compare(mock.requests, [["config", "", "", ""]]);
+        verify(!findChild(page, "select_graphics"));
+        verify(!findChild(page, "select_usb"));
+        const light = findChild(page, "select_light");
+        const dialog = findChild(win, "biosReview");
+        compare(light.currentIndex, 3);
+        const original = mock.strings;
+        mock.strings = new Proxy({}, { get: (target, key) => "Test " + String(key) });
+        compare(light.currentIndex, 3);
+        compare(light.displayText, "Test DellAuto");
+        mock.strings = original;
+        light.activated(1);
+        tryVerify(() => dialog.opened);
+        compare(light.currentIndex, 3);
+        dialog.reject();
+        tryVerify(() => !dialog.visible);
+        compare(mock.requests.length, 1);
+        light.activated(2);
+        tryVerify(() => dialog.opened);
+        verify(dialog.valid);
+        dialog.accept();
+        compare(mock.requests[1], ["config","light","Bright","Auto"]);
+        tryVerify(() => !dialog.visible);
+        mock.session = {active:true, version:4};
+        verify(!light.enabled);
+        mock.session = {active:false, version:4};
+        verify(light.enabled);
+        mock.powerConsent = true;
+        mock.dellSettings = biosFields(true);
+        const graphics = findChild(page, "select_graphics");
+        verify(graphics && graphics.enabled);
+        graphics.activated(0);
+        tryVerify(() => dialog.opened);
+        verify(dialog.graphics && dialog.valid);
+        mock.dellSettings = {status:"ready", items:{graphics:{current:"Enabled", options:["Disabled","Enabled"], locked:true}}};
+        verify(!dialog.valid);
+        dialog.accept();
+        compare(mock.requests.length, 2);
+    }
+    function test_biosLimits() {
+        mock.powerConsent = true;
+        mock.dellSettings = biosFields(true);
+        win.page = 6;
+        win.show();
+        const dialog = findChild(win, "biosReview");
+        const action = findChild(win.contentItem, "watts_pl1");
+        tryVerify(() => action.visible && action.parent.y > 0 &&
+                        action.parent.y < findChild(win.contentItem, "watts_pl2").parent.y);
+        mouseClick(action);
+        tryVerify(() => dialog.opened);
+        compare(dialog.name, "pl1");
+        const editor = findChild(dialog, "wattInput");
+        compare(editor.text, "35");
+        for (const value of ["", "9", "75", "34.01", "35", "0.0", "3e1", "35a"]) {
+            editor.text = value;
+            verify(!dialog.valid, value);
+        }
+        editor.text = "44,125";
+        verify(dialog.valid);
+        dialog.accept();
+        compare(mock.requests[1], ["config","pl1","44125","35000"]);
+        tryVerify(() => !dialog.visible);
+        dialog.review("pl2", "");
+        tryVerify(() => dialog.opened);
+        editor.text = "32";
+        verify(!dialog.valid);
+        editor.text = "55.5";
+        verify(dialog.valid);
+        mock.settingsOperation = "writing";
+        verify(!dialog.valid);
+        dialog.accept();
+        compare(mock.requests.length, 2);
+        mock.settingsOperation = "";
+    }
+    function test_dellCatalog() {
+        mock.dellSettings = {status:"unsupported"};
+        win.page = 6;
+        win.show();
+        const scan = findChild(win, "scanDell");
+        mouseClick(scan);
+        compare(mock.requests[1], "dellUpdates");
+        mock.dellUpdates = {status:"checking"};
+        verify(!scan.enabled);
+        const rows = [];
+        for (let i = 0; i < 6; ++i) rows.push({name:"Driver " + i, current:"2", latest:"3", release:"ABCDE"});
+        mock.dellUpdates = {status:"ready",current:"1.2.0",latest:"1.3.0",source:"Dell",
+            release:"ABCDE",biosState:"newer",drivers:rows};
+        verify(scan.enabled);
+        verify(findChild(win,"dellBiosLink").visible);
+        verify(findChild(win,"catalogBios").text.includes("1.3.0"));
+        mouseClick(findChild(win,"showDrivers"));
+        const dialog = findChild(win,"driverList");
+        tryVerify(() => dialog.opened);
+        compare(dialog.pages, 2);
+        const next = findChild(dialog,"driverNext");
+        mouseClick(next);
+        compare(dialog.number, 1);
+        verify(!next.enabled);
+        dialog.close();
+        mock.dellUpdates = {status:"failed", release:"../invalid"};
+        verify(!findChild(win,"dellBiosLink").visible);
+        verify(!findChild(win,"showDrivers").visible);
+    }
+    function test_riskAndRoutes() {
+        mock.dellSettings = biosFields(true);
+        sample({model:"Dell Pro Max 16 Plus MB16250"});
+        const labels = mock.strings;
+        mock.strings = new Proxy({VideoConfigured: "{0}"}, {get: (target,key) => target[key] || String(key)});
+        win.page = 6;
+        win.show();
+        const page = findChild(win, "dellSettingsPage");
+        const check = findChild(page,"riskCheck");
+        const show = findChild(page,"riskReveal");
+        const hide = findChild(page,"relockPower");
+        const review = findChild(win,"biosReview");
+        tryVerify(() => check.visible && check.width > 0 && check.y >= 0 && show.x > 0);
+        verify(!check.checked && !show.enabled);
+        verify(!findChild(page,"select_direct"));
+        verify(!findChild(page,"select_graphics"));
+        verify(!findChild(page,"select_lid"));
+        verify(!findChild(page,"watts_pl1"));
+        verify(findChild(page,"select_light").enabled);
+        review.review("direct", "Disabled");
+        verify(!review.visible);
+        mouseClick(check);
+        verify(show.enabled && !mock.powerConsent);
+        mouseClick(show);
+        tryVerify(() => mock.powerConsent && findChild(page,"select_direct") !== null);
+        verify(!check.visible && !check.checked);
+        verify(findChild(page,"select_direct").enabled);
+        const guide = findChild(win,"videoRoutes");
+        const info = findChild(page,"videoGuide");
+        tryVerify(() => info.visible && info.x > 0);
+        mouseClick(info);
+        tryVerify(() => guide.opened);
+        compare(guide.mode, "HybridDirect");
+        verify(guide.known);
+        guide.close();
+        tryVerify(() => !guide.visible);
+        findChild(page,"select_direct").activated(0);
+        tryVerify(() => review.opened);
+        compare(review.name, "direct");
+        const effect = findChild(win,"displayChange");
+        compare(effect.text, "DisableDirectPro");
+        review.accept();
+        compare(mock.requests[mock.requests.length-1], ["config","direct","Disabled","Enabled"]);
+        tryVerify(() => !review.visible);
+        const update = biosFields(true);
+        update.items.direct.current = "Disabled";
+        mock.dellSettings = update;
+        compare(guide.mode, "HybridVideo");
+        const off = biosFields(true);
+        off.items.graphics.current = "Disabled";
+        // Even if a provider retains the stored direct setting, it cannot
+        // be changed while the main hybrid switch is disabled.
+        mock.dellSettings = off;
+        compare(guide.mode, "MultiVideo");
+        tryVerify(() => !findChild(page,"select_direct"));
+        review.review("direct","Disabled");
+        verify(!review.visible);
+        review.review("graphics","Enabled");
+        tryVerify(() => review.opened);
+        compare(effect.text, "RestoreHybridPro");
+        review.reject();
+        tryVerify(() => !review.visible);
+        sample({model:"Another Dell"});
+        compare(guide.mode, "HybridOff");
+        mouseClick(hide);
+        tryVerify(() => check.visible && !check.checked && !show.enabled && !mock.powerConsent);
+        verify(!findChild(page,"select_graphics"));
+        mock.strings = labels;
+    }
+    function test_legacyGraphicsAndRelock() {
+        const state = biosFields(true);
+        state.items.optimus = {current:"Enabled",options:["Disabled","Enabled"]};
+        state.items.dock = {current:"Disabled",options:["Disabled","Enabled"]};
+        mock.dellSettings = state;
+        win.page = 6;
+        win.show();
+        const page = findChild(win,"dellSettingsPage");
+        const review = findChild(win,"biosReview");
+        const next = findChild(page,"powerNext");
+        verify(!findChild(page,"select_optimus") && !next.visible);
+        mock.powerConsent = true;
+        tryVerify(() => next.visible && next.x > 0 && next.width > 0);
+        mouseClick(next);
+        tryVerify(() => !!findChild(page,"select_dock"));
+        verify(!findChild(page,"select_graphics") && !!findChild(page,"select_optimus"));
+        findChild(page,"select_dock").activated(1);
+        tryVerify(() => review.opened);
+        compare(review.name, "dock");
+        verify(review.valid);
+        mock.powerConsent = false;
+        tryVerify(() => !review.visible && !review.valid && !next.visible);
+        verify(!findChild(page,"select_dock") && !findChild(page,"watts_pl2"));
+        mock.powerConsent = true;
+        tryVerify(() => !!findChild(page,"select_graphics"));
+        verify(!findChild(page,"select_dock"));
     }
     function test_armNotice() {
         let normal = findChild(win, "armNotice");
