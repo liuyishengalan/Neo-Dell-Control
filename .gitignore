@@ -1,4 +1,5 @@
 # Local builds, simulations and package backups
+/aqtinstall.log
 /checks/
 /Dell Control.exe
 /Support/DellSupportView.exe

@@ -1,0 +1,5 @@
+*.sh text eol=lf
+linux/Makefile text eol=lf
+linux/PKGBUILD text eol=lf
+linux/dell-control text eol=lf
+linux/packaging/** text eol=lf

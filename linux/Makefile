@@ -28,6 +28,8 @@ install:
 	install -Dm644 packaging/60-dell-control.rules "$(DESTDIR)/usr/share/polkit-1/rules.d/60-dell-control.rules"
 	install -Dm644 packaging/dell-control.conf "$(DESTDIR)/usr/lib/sysusers.d/dell-control.conf"
 
+DKMS_VERSION = $(shell sed -n 's/^PACKAGE_VERSION="\(.*\)"/\1/p' packaging/dkms.conf)
 install-dkms:
-	install -Dm644 packaging/dkms.conf "$(DESTDIR)/usr/src/dell-control-0.4.6/dkms.conf"
-	install -m644 Makefile dell_fan.c "$(DESTDIR)/usr/src/dell-control-0.4.6/"
+	test -n "$(DKMS_VERSION)"
+	install -Dm644 packaging/dkms.conf "$(DESTDIR)/usr/src/dell-control-$(DKMS_VERSION)/dkms.conf"
+	install -m644 Makefile dell_fan.c "$(DESTDIR)/usr/src/dell-control-$(DKMS_VERSION)/"

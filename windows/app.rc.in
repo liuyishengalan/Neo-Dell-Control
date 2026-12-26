@@ -1,1 +1,20 @@
+1 VERSIONINFO
+FILEVERSION @WIN_VERSION@
+PRODUCTVERSION @WIN_VERSION@
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "ProductName", "Dell Control"
+            VALUE "FileVersion", "@RELEASE_TAG@"
+            VALUE "ProductVersion", "@RELEASE_TAG@"
+            VALUE "FileDescription", "Dell Control"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END
 IDI_ICON1 ICON "@ASSET_DIR@/control.ico"

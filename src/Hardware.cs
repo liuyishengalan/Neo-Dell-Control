@@ -285,6 +285,18 @@ class Layout {
 // Dell TechHub ICharger: 0x24A3, BL=0, BH=3 (dynamic) or 6 (static).
 // These are design watts reported by the firmware, independent of battery flow.
 struct AdapterPower {
+#if QT_BRIDGE
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    static extern bool GetSystemPowerStatus([System.Runtime.InteropServices.Out] byte[] data);
+    public static int Source(){
+#if CHECK
+        return -1;
+#else
+        var data=new byte[12];
+        return GetSystemPowerStatus(data)&&data[0]<=1?data[0]:-1;
+#endif
+    }
+#endif
     public readonly int Current,Rated;
     public readonly bool? Present,Psid;
     public int Watts{get{return Current>0?Current:Rated;}}
@@ -579,6 +591,7 @@ static class Guard {
                     double end=Deadline(0,p.seconds);
 #if QT_BRIDGE
                     long nextAdapter=0;
+                    int lastSource=-1;
                     int adapterWatts=0;
 #endif
                     while(Alive()&&timer.Elapsed.TotalSeconds<end){
@@ -663,9 +676,11 @@ static class Guard {
                         if(!Alive()||timer.Elapsed.TotalSeconds>=end)break;
 #if QT_BRIDGE
                         // During control only this process may issue LegacyDiags calls.
-                        if(timer.ElapsedMilliseconds>=nextAdapter){
-                            nextAdapter=timer.ElapsedMilliseconds+10000;
+                        int source=AdapterPower.Source();
+                        if(source!=lastSource||timer.ElapsedMilliseconds>=nextAdapter){
+                            lastSource=source;
                             adapterWatts=port.ReadAdapter().Watts;
+                            nextAdapter=timer.ElapsedMilliseconds+(source==1&&adapterWatts==0?2000:10000);
                         }
 #endif
                         if(reply!=null)Console.WriteLine(reply);

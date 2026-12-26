@@ -2,7 +2,7 @@ name: Dell Control builds and releases
 
 on:
   push:
-    branches: [main, feature/cross-platform-qt6]
+    branches: [main, feature/cross-platform-qt6, test/qt6-linux]
     tags: ['v[0-9]+.[0-9]+.[0-9]+']
   pull_request:
     branches: [main]
@@ -14,22 +14,37 @@ jobs:
   windows-qt:
     if: github.event_name != 'push' || !github.event.deleted
     runs-on: windows-2022
-    timeout-minutes: 30
+    timeout-minutes: 45
+    env:
+      QT_VERSION: '6.10.2'
+      QT_QUICK_CONTROLS_STYLE: Basic
+    defaults:
+      run:
+        shell: pwsh
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - uses: jurplel/install-qt-action@v4
+      - uses: actions/setup-python@v6
         with:
-          version: '6.8.3'
-          arch: win64_msvc2022_64
-      - name: Build, test and package Qt desktop
-        shell: pwsh
-        run: ./windows/build.ps1 -Test
+          python-version: '3.12'
+      - name: Install matching Qt host and ARM64 kits
+        run: |
+          python -m pip install aqtinstall==3.3.0
+          if ($LASTEXITCODE) { throw 'Failed to install aqtinstall.' }
+          ./.github/scripts/install-windows-qt.ps1 -Root "$env:RUNNER_TEMP\Qt" -Version $env:QT_VERSION
+      - name: Test x64 and build both Windows ZIP and MSI pairs
+        run: |
+          $kits = "$env:RUNNER_TEMP\Qt\$env:QT_VERSION"
+          $hostKit = "$kits\msvc2022_64"
+          ./windows/build.ps1 -QtDir $hostKit -Test -Installer
+          ./windows/build.ps1 -Architecture ARM64 -QtDir "$kits\msvc2022_arm64" -QtHostDir $hostKit -Installer
+      - name: Verify and stage Windows packages
+        run: ./.github/scripts/stage-windows.ps1
       - uses: actions/upload-artifact@v7
         with:
           name: windows-qt
-          path: build/windows/Dell-Control-Qt-Windows-x64.zip
+          path: dist/*
           if-no-files-found: error
 
   linux:
@@ -56,8 +71,56 @@ jobs:
           path: dist/*.pkg.tar.zst
           if-no-files-found: error
 
+  packages:
+    if: github.event_name != 'push' || !github.event.deleted
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: deb13
+            image: debian:13
+            extension: deb
+          - target: ubuntu26.04
+            image: ubuntu:26.04
+            extension: deb
+          - target: fc44
+            image: fedora:44
+            extension: rpm
+    container: ${{ matrix.image }}
+    steps:
+      - name: Install Debian or Ubuntu build dependencies
+        if: matrix.extension == 'deb'
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential cmake git ca-certificates \
+            python3 python3-dbus python3-gi polkitd systemd fonts-dejavu-core \
+            qt6-base-dev qt6-declarative-dev qt6-webengine-dev qt6-qpa-plugins \
+            qml6-module-qttest qml6-module-qtcore qml6-module-qtqml-workerscript \
+            qml6-module-qtquick qml6-module-qtquick-window qml6-module-qtquick-controls \
+            qml6-module-qtquick-templates qml6-module-qtquick-layouts qml6-module-qtquick-shapes
+      - name: Install Fedora build dependencies
+        if: matrix.extension == 'rpm'
+        run: |
+          dnf -y install gcc-c++ make cmake git rpm-build redhat-rpm-config cpio \
+            python3 python3-dbus python3-gobject-base polkit systemd dejavu-sans-fonts \
+            qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qtwebengine-devel
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Build, test and inspect desktop and DKMS packages
+        run: bash .github/scripts/build-linux.sh "${{ matrix.target }}"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-${{ matrix.target }}
+          path: dist/*.${{ matrix.extension }}
+          if-no-files-found: error
+
   release:
-    needs: [windows-qt, linux]
+    needs: [windows-qt, linux, packages]
     if: github.event_name == 'push' && github.ref_type == 'tag' && github.event.created
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -77,12 +140,37 @@ jobs:
             echo "Release $GITHUB_REF_NAME already exists. Leaving it unchanged."
             exit 0
           fi
-          unzip -tq Dell-Control-Qt-Windows-x64.zip
-          suffix="${GITHUB_REF_NAME#v}"
-          packages=(dell-control-"$suffix"-*-x86_64.pkg.tar.zst dell-control-dkms-"$suffix"-*-x86_64.pkg.tar.zst)
-          test "${#packages[@]}" -eq 2
-          for package in "${packages[@]}"; do
-            tar --zstd -tf "$package" >/dev/null
+          set -euo pipefail
+          [[ $GITHUB_REF_NAME =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]]
+          version=${BASH_REMATCH[1]}
+          shopt -s nullglob
+          windows=(dell-control-"$version"-*-windows-x86_64.zip)
+          [[ ${#windows[@]} == 1 ]]
+          revision=${windows[0]#dell-control-"$version"-}
+          revision=${revision%-windows-x86_64.zip}
+          [[ $revision =~ ^[1-9][0-9]*$ ]]
+          suffix="$version-$revision"
+          sha256sum --check --strict windows.sha256
+          assets=()
+          for cpu in x86_64 aarch64; do
+            base="dell-control-$suffix-windows-$cpu"
+            unzip -tq "$base.zip"
+            test -s "$base.msi"
+            assets+=("$base.zip" "$base.msi")
           done
-          gh release create "$GITHUB_REF_NAME" Dell-Control-Qt-Windows-x64.zip "${packages[@]}" \
+          for name in dell-control dell-control-dkms; do
+            arch="$name-$suffix-x86_64.pkg.tar.zst"
+            tar --zstd -tf "$arch" >/dev/null
+            assets+=("$arch")
+            for target in deb13 ubuntu26.04; do
+              deb="${name}_$suffix.${target}_amd64.deb"
+              dpkg-deb --info "$deb" >/dev/null
+              assets+=("$deb")
+            done
+            rpm="$name-$suffix.fc44.x86_64.rpm"
+            test -s "$rpm"
+            assets+=("$rpm")
+          done
+          sha256sum "${assets[@]}" > SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" "${assets[@]}" SHA256SUMS.txt \
             --verify-tag --title "Dell Control $GITHUB_REF_NAME" --generate-notes

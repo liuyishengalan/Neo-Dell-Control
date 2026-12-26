@@ -97,6 +97,8 @@ def machine():
         ),
         None,
     )
+    if not cpu and os.uname().machine in ("arm64", "aarch64"):
+        cpu = read(SYS / "devices/soc0/machine") or "ARM64"
     ram = (read(Path("/proc/meminfo")) or "").split()
     cards = []
     for path in Path("/proc/driver/nvidia/gpus").glob("*/information"):
@@ -246,7 +248,7 @@ def profile(mode):
 
 def port(file):
     def call(op, fan=0, value=0):
-        # _IOWR('D', 1, struct request), Linux x86
+        # _IOWR('D', 1, struct request), Linux x86-64 and AArch64
         buf = bytearray(struct.pack("=4I", op, fan, value, 0))
         try:
             fcntl.ioctl(file, 0xC0104401, buf)

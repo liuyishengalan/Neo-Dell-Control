@@ -1,6 +1,7 @@
 import QtQuick
 import QtTest
 import "../gui"
+import "../gui/LinuxSetup.js" as LinuxSetup
 
 TestCase {
     name: "Desktop"
@@ -17,6 +18,28 @@ TestCase {
         property bool busy: false
         property bool webView2: true
         property bool trayAvailable: true
+        property string releaseStatus: ""
+        property var charge: ({})
+        property string chargeOperation: ""
+        signal quickPlan(string name)
+        signal profileFinished(bool ok)
+        property var requests: []
+        function profile(mode) { requests.push(mode); }
+        function start(plan) { requests.push(["start", plan]); }
+        function apply(plan) { requests.push(["apply", plan]); }
+        function checkRelease(automatic) {
+            requests.push(automatic);
+            releaseStatus = "checking";
+        }
+        function chargeLimit(low, high) { if (low >= 0) requests.push([low, high]); }
+        function notifyInfo(text) { notification = text; }
+        function copy(text) { requests.push(text); }
+        property string startupState: "off"
+        property bool startupBusy: false
+        property bool startupError: false
+        property string startupPath: "Test"
+        property string startupRequest: ""
+        function startup(mode) { startupRequest = mode; }
         property bool syncing: false
         property string serviceTag: "ABC1234"
         property string supportStatus: ""
@@ -44,6 +67,10 @@ TestCase {
         Qt.application.organization = "DellControlQtTests";
     }
     function init() {
+        mock.releaseStatus = "";
+        mock.charge = {};
+        mock.chargeOperation = "";
+        mock.requests = [];
         mock.notification = "";
         mock.data = {model: "Test", bios: "1", module: true, ac_online: true,
                      fans: {fan1: {rpm: 2600}, fan2: {rpm: 2400}, fan3: {rpm: 2200}},
@@ -52,6 +79,11 @@ TestCase {
         mock.tables = {"1": [0, 4300, 5600], "2": [0, 2400, 3700, 5400], "3": [0, 2300, 3100, 4100]};
         win = createTemporaryObject(desktop, this);
         verify(win);
+        let settings = findChild(win, "preferences");
+        settings.checkUpdates = true;
+        settings.plans = "[]";
+        settings.automatic = false;
+        settings.adapterNotice = true;
         mock.sampled();
         mock.discovered();
         mock.updated();
@@ -60,6 +92,108 @@ TestCase {
     function sample(changes) {
         mock.data = Object.assign({}, mock.data, changes);
         mock.sampled();
+    }
+    function test_armNotice() {
+        let normal = findChild(win, "armNotice");
+        win.show();
+        wait(40);
+        verify(!normal.shown);
+        win.hide();
+        let arm = createTemporaryObject(desktop, this, {armBeta: true});
+        let notice = findChild(arm, "armNotice");
+        verify(!notice.shown);
+        arm.show();
+        tryVerify(() => notice.opened);
+        compare(notice.title, "ArmBetaTitle");
+        notice.accept();
+        tryVerify(() => !notice.visible);
+        arm.hide();
+        arm.show();
+        wait(40);
+        verify(!notice.visible);
+        let launch = createTemporaryObject(desktop, this, {armBeta: true, visible: true});
+        tryVerify(() => findChild(launch, "armNotice").opened);
+    }
+    function test_profileEditor() {
+        win.page = 5;
+        let box = findChild(win, "saveDialog");
+        box.open();
+        tryVerify(() => box.opened);
+        let field = findChild(win, "planInput");
+        field.text = "Desk";
+        verify(box.valid);
+        box.accept();
+        compare(win.trayPlans.length, 1);
+        win.saveNamed("Desk", "");
+        compare(win.trayPlans.length, 1);
+        win.configure(4);
+        win.saveNamed("Curve", "");
+        compare(win.trayPlans.length, 2);
+        verify(win.planPayload(win.chosenPlan).curve.length > 0);
+        verify(win.loadNamed(win.compatible[0]));
+        verify(!win.curve);
+        compare(mock.requests.length, 0);
+        win.forget(win.chosenPlan);
+        compare(win.trayPlans.length, 1);
+        sample({bios: "2"});
+        compare(win.trayPlans.length, 0);
+    }
+    function test_traySwitch() {
+        sample({profile: "balanced", profiles: ["balanced", "cool"]});
+        win.setTarget("fan1", 2, 2700);
+        win.timed = true;
+        win.seconds = 300;
+        win.saveNamed("Desk", "cool");
+        win.setTarget("fan1", 2, 3400);
+        mock.quickPlan("Desk");
+        compare(mock.requests, ["cool"]);
+        mock.profileFinished(false);
+        compare(mock.requests.length, 1);
+        mock.quickPlan("Desk");
+        mock.profileFinished(true);
+        compare(mock.requests[2][0], "start");
+        compare(mock.requests[2][1].rpm, ["1=2700"]);
+        compare(mock.requests[2][1].seconds, 300);
+        mock.session = {active: true, version: 4};
+        sample({profile: "cool"});
+        mock.quickPlan("Desk");
+        compare(mock.requests[3][0], "apply");
+        mock.session = {active: false, version: 4, restore_failed: true};
+        mock.quickPlan("Desk");
+        compare(mock.requests.length, 4);
+    }
+    function test_hotplug() {
+        let settings = findChild(win, "preferences");
+        win.saveNamed("Travel", "");
+        settings.dcPlan = "Travel";
+        settings.acPlan = "";
+        settings.autoLayout = win.layoutKey;
+        settings.automatic = true;
+        win.powerSample();
+        compare(win.nextPower, -1);
+        compare(mock.notification, "");
+        sample({ac_online: false});
+        win.powerSample();
+        tryVerify(() => mock.requests.length === 1, 4000);
+        compare(mock.requests[0][0], "start");
+        sample({ac_online: true});
+        win.powerSample();
+        compare(mock.notification, "");
+        mock.session = {active: false, version: 4, adapter_W: 65};
+        win.powerSample();
+        verify(mock.notification.includes("65 W"));
+        mock.notification = "";
+        win.powerSample();
+        compare(mock.notification, "");
+        mock.session = {};
+        verify(!win.online);
+        mock.session = {active: false, version: 4};
+        sample({ac_online: false});
+        win.powerSample();
+        compare(win.nextPower, -1);
+        win.forget(win.chosenPlan);
+        verify(!settings.automatic);
+        compare(settings.dcPlan, "");
     }
     function test_startup() {
         mock.session = {};
@@ -73,6 +207,153 @@ TestCase {
         verify(win.cpu === undefined);
         sample({initializing: false});
         compare(win.statusText, "Disconnected");
+    }
+    function test_updateControls() {
+        win.page = 4;
+        win.show();
+        let about = findChild(win, "aboutUpdates");
+        let profiles = findChild(win, "profilesPage");
+        verify(profiles);
+        verify(!findChild(profiles, "dailyCheck"));
+        verify(!findChild(profiles, "manualCheck"));
+        let daily = findChild(about, "dailyCheck");
+        let check = findChild(about, "manualCheck");
+        let status = findChild(about, "updateStatus");
+        let initial = findChild(win, "startupUpdateTimer");
+        let periodic = findChild(win, "periodicUpdateTimer");
+        verify(waitForRendering(about));
+        verify(daily.checked && initial.running && periodic.running);
+        mouseClick(daily);
+        verify(!daily.checked && !initial.running && !periodic.running);
+        mouseClick(check);
+        compare(mock.requests, [false]);
+        compare(status.text, "CheckingUpdates");
+        verify(!check.enabled);
+        mock.releaseStatus = "failed";
+        compare(status.text, "UpdateFailed");
+        verify(check.enabled);
+        mock.releaseStatus = "current";
+        compare(status.text, "CurrentVersion");
+        mock.releaseStatus = "v2.0.0";
+        verify(findChild(about, "openRelease").visible);
+        win.page = 5;
+        verify(waitForRendering(profiles));
+        verify(!daily.visible && !check.visible);
+        win.page = 4;
+        verify(waitForRendering(about));
+        verify(!daily.checked);
+        mouseClick(daily);
+        verify(daily.checked && initial.running && periodic.running);
+        periodic.triggered();
+        compare(mock.requests, [false, true]);
+        win.hide();
+    }
+    function test_setupCommands() {
+        const online = {active: false, version: 4};
+        const offline = {service_unavailable: true};
+        const data = {module: false, linux_setup: {target: "arch", pkgrel: "2", unit: false, loaded: false}};
+        const guide = (session, locked = false) => LinuxSetup.guide(data, session, "v1.2.3", locked);
+        compare(LinuxSetup.guide({}, offline, "v1.2.3", false), null);
+        compare(guide(online).steps.length, 2);
+        const both = guide(offline);
+        compare(both.steps.length, 5);
+        compare(both.steps[0].command, "sudo modprobe dell_fan");
+        compare(both.steps[1].command, "sudo pacman -U ./dell-control-dkms-1.2.3-2-x86_64.pkg.tar.zst && sudo modprobe dell_fan");
+        compare(both.steps[2].command, "sudo pacman -U ./dell-control-1.2.3-2-x86_64.pkg.tar.zst");
+        verify(guide(offline, true).steps.every(x => !x.command.includes("sudo")));
+        verify(guide({active: true, version: 4}).steps.every(x => !x.command.includes("sudo")));
+        for (const target of ["deb13", "ubuntu26.04", "fc44"]) {
+            data.linux_setup.target = target;
+            const plans = guide(offline).steps;
+            const command = name => target === "fc44"
+                ? "sudo dnf install ./" + name + "-1.2.3-2.fc44.x86_64.rpm"
+                : "sudo apt install ./" + name + "_1.2.3-2." + target + "_amd64.deb";
+            compare(plans[1].command, command("dell-control-dkms") + " && sudo modprobe dell_fan");
+            compare(plans[2].command, command("dell-control"));
+        }
+        data.linux_setup.cpu = "arm64";
+        for (let [target, suffix] of [["arch", "-aarch64.pkg.tar.zst"], ["deb13", "_arm64.deb"],
+                                      ["ubuntu26.04", "_arm64.deb"], ["fc44", ".aarch64.rpm"]]) {
+            data.linux_setup.target = target;
+            const plans = guide(offline).steps;
+            verify(plans[1].command.includes(suffix + " && sudo modprobe"));
+            verify(plans[2].command.endsWith(suffix));
+        }
+        verify(!LinuxSetup.guide(data, offline, "bad-tag", false).packaged);
+        data.linux_setup.target = "unsupported";
+        verify(guide(online).steps[1].command.includes("insmod ./dell_fan.ko"));
+        data.linux_setup.loaded = true;
+        compare(guide(online).issue, "DeviceMissing");
+        verify(guide(online).steps.every(x => !x.command.includes("modprobe")));
+        data.module = true;
+        data.linux_setup.unit = true;
+        compare(guide(offline).steps[0].label, "StartService");
+        verify(guide(offline).steps.every(x => !x.command.includes("install")));
+        compare(guide({active: false, version: 3}).steps[1].label, "RestartService");
+        compare(guide(online), null);
+    }
+    function test_linuxHelp() {
+        win.show();
+        mock.session = {service_unavailable: true};
+        sample({module: false, linux_setup: {target: "", unit: false, loaded: false}});
+        let action = findChild(win, "linuxHelpButton");
+        if (win.windows) {
+            verify(!action.visible);
+            return;
+        }
+        tryVerify(() => action.visible);
+        verify(waitForRendering(action));
+        mouseClick(action);
+        let help = findChild(win, "linuxHelp");
+        tryVerify(() => help.opened);
+        compare(help.steps.length, 5);
+        let link = findChild(help.contentItem, "linuxSetupLink");
+        compare(link.text, "Linux README");
+        const previousVersion = Qt.application.version;
+        try {
+            Qt.application.version = "v1.2.3";
+            sample({module: false, linux_setup: {target: "fc44", pkgrel: "1", unit: false}});
+            compare(link.text, "GitHub Releases");
+            verify(help.steps[1].command.endsWith(".rpm && sudo modprobe dell_fan"));
+        } finally {
+            Qt.application.version = previousVersion;
+        }
+        verify(waitForRendering(help.contentItem));
+        verify(help.height <= win.height);
+        let copy = findChild(help.contentItem, "copyLinux0");
+        verify(copy.visible);
+        mouseClick(copy);
+        compare(mock.requests, ["sudo modprobe dell_fan"]);
+        compare(copy.text, "CommandCopied");
+        sample({module: true, linux_setup: {unit: true}});
+        compare(help.steps[0].label, "StartService");
+        mock.session = {active: false, version: 4};
+        mock.updated();
+        compare(help.steps.length, 0);
+        verify(!action.visible);
+        help.close();
+        win.hide();
+    }
+    function test_signIn() {
+        mock.startupRequest = "";
+        mock.startupState = "off";
+        win.page = 4;
+        compare(mock.startupRequest, win.windows ? "status" : "");
+        let box = findChild(win, "loginOption");
+        verify(box && !box.checked);
+        if (!win.windows)
+            return;
+        let dialog = findChild(win, "startupDialog");
+        box.clicked();
+        compare(mock.startupRequest, "status");
+        dialog.accepted();
+        compare(mock.startupRequest, "on");
+        verify(!box.checked);
+        mock.startupState = "on";
+        verify(box.checked);
+        box.clicked();
+        compare(mock.startupRequest, "off");
+        mock.startupState = "off";
     }
     function test_timer() {
         compare(win.payload(false).seconds, win.windows ? 0 : 30);
@@ -161,6 +442,55 @@ TestCase {
         compare(win.sensors[win.sensor], "gpu");
         sample({temperatures_C: {temp1: 50}});
         compare(win.sensor, 0);
+    }
+    function test_chargeRange() {
+        if (!win.windows) return;
+        mock.charge = {mode: "Standard", standard: true, start: 75, stop: 90,
+                       minStart: 50, maxStart: 95, minStop: 55, maxStop: 100};
+        win.page = 3;
+        win.show();
+        let band = findChild(win, "chargeRange");
+        verify(band);
+        tryVerify(() => band.width > 250 && band.visible);
+        verify(waitForRendering(band));
+        compare(band.first.value, 75);
+        compare(band.second.value, 90);
+        function drag(handle, target) {
+            let x = handle.x + handle.width / 2;
+            let end = 9 + (band.width - 18) * (target - 50) / 50;
+            mouseDrag(band, x, 13, end - x, 0, Qt.LeftButton);
+        }
+        drag(band.first.handle, 55);
+        compare(band.first.value, 55);
+        drag(band.second.handle, 51);
+        compare(band.second.value, 60);
+        drag(band.second.handle, 80);
+        compare(band.second.value, 80);
+        drag(band.first.handle, 94);
+        compare(band.first.value, 75);
+        mock.updated();
+        compare(mock.requests.length, 0);
+        let apply = findChild(win, "applyCharge");
+        verify(apply.enabled);
+        apply.clicked();
+        let dialog = findChild(win, "chargeDialog");
+        tryVerify(() => dialog.opened);
+        compare(mock.requests.length, 0);
+        dialog.accept();
+        compare(mock.requests, [[75, 80]]);
+        mock.chargeOperation = "writing";
+        mock.busy = true;
+        verify(!apply.enabled && !band.enabled);
+        sample({temperatures_C: {temp1: 61}});
+        verify(win.online);
+        compare(win.cpu, 61);
+        compare(band.second.value, 80);
+        mock.charge = Object.assign({}, mock.charge, {mode: "Custom", stop: 80, status: "saved"});
+        mock.busy = false;
+        mock.chargeOperation = "";
+        tryVerify(() => band.enabled && !apply.enabled);
+        compare(band.second.value, 80);
+        win.hide();
     }
     function test_adapterUnplugged() {
         compare(win.adapterWatts, 130);

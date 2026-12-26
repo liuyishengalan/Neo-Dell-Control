@@ -9,11 +9,13 @@ import unittest
 
 
 class BridgeTest(unittest.TestCase):
-    def launch(self, **settings):
+    def launch(self, recovery=False, **settings):
         executable = Path(BRIDGE).resolve()
         if executable.name != "BridgeTest.exe":
             raise ValueError("Expected BridgeTest.exe")
         command = [str(executable)]
+        if recovery:
+            command.append("--recovery")
         if os.name != "nt":
             command.insert(0, "mono")
         self.proc = subprocess.Popen(
@@ -112,6 +114,86 @@ class BridgeTest(unittest.TestCase):
         self.assertTrue(self.send("Stop")["result"]["restore_failed"])
         self.assertIn("error", self.send("Start", level=["1=1"]))
         self.assertIn("error", self.send("Auto"))
+
+    def charge(self, low, high):
+        reply = self.send("Charge", start=low, stop=high)
+        if "error" in reply:
+            return reply
+        self.assertEqual(reply["result"]["status"], "pending")
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            state = self.send("State")["result"]
+            if "charge" in state:
+                return state["charge"]
+            time.sleep(0.02)
+        self.fail("charge operation timed out")
+
+    def test_charge_read_is_nonblocking(self):
+        self.launch(TEST_CHARGE_DELAY_MS="2500")
+        start = time.monotonic()
+        self.assertEqual(self.send("Charge", start=-1, stop=-1)["result"]["status"], "pending")
+        self.assertFalse(self.send("State")["result"]["active"])
+        self.assertLess(time.monotonic() - start, 2)
+        self.assertIn("error", self.send("Charge", start=-1, stop=-1))
+        time.sleep(2.8)
+        self.assertEqual(self.send("State")["result"]["charge"]["status"], "ready")
+
+    def test_charge_does_not_stall_monitor(self):
+        self.launch(TEST_CHARGE_DELAY_MS="16000")
+        start = time.monotonic()
+        self.assertEqual(self.send("Charge", start=55, stop=80)["result"]["status"], "pending")
+        self.assertLess(time.monotonic() - start, 2)
+        self.assertIn("error", self.send("Start", level=["1=1"]))
+        self.assertIn("error", self.send("Charge", start=60, stop=85))
+        frames = 0
+        while time.monotonic() - start < 22:
+            tick = time.monotonic()
+            reply = self.send("State")
+            self.assertLess(time.monotonic() - tick, 2)
+            if "sample" in reply:
+                self.assertEqual(reply["sample"]["temperatures_C"]["temp1"], 50)
+                self.assertEqual(reply["sample"]["fans"]["fan1"]["rpm"], 4300)
+                frames += 1
+            if "charge" in reply["result"]:
+                self.assertEqual(reply["result"]["charge"]["status"], "saved")
+                break
+            time.sleep(0.3)
+        else:
+            self.fail("no charge completion")
+        self.assertGreaterEqual(frames, 6)
+        self.assertNotIn("charge", self.send("State")["result"])
+        self.assertTrue(self.send("Start", level=["1=1"])["result"]["active"])
+
+    def test_charge_limits(self):
+        self.launch()
+        info = self.charge(-1, -1)
+        self.assertEqual(info["mode"], "Standard")
+        self.assertEqual([info[k] for k in ("minStart", "maxStart", "minStop", "maxStop")],
+                         [50, 95, 55, 100])
+        for low, high in [(49, 80), (68, 72), (80, 60), (95, 101), (0, 80), (-1, 100)]:
+            self.assertIn("error", self.charge(low, high))
+        for low, high in [(50, 55), (95, 100), (53, 78), (63, 78), (63, 90)]:
+            result = self.charge(low, high)
+            self.assertEqual((result["status"], result["mode"], result["start"], result["stop"]),
+                             ("saved", "Custom", low, high))
+        self.assertEqual(self.charge(0, 0)["mode"], "Standard")
+        self.send("Start", level=["1=1"])
+        self.assertIn("error", self.send("Charge", start=50, stop=60))
+
+    def test_charge_rollback(self):
+        self.launch(TEST_CHARGE_FAIL="1")
+        data = self.charge(52, 60)
+        self.assertEqual((data["status"], data["mode"], data["start"], data["stop"]),
+                         ("failed", "Standard", 75, 90))
+
+    def test_reconnect_requires_recovery(self):
+        self.launch(recovery=True)
+        self.assertTrue(self.send("State")["result"]["restore_failed"])
+        self.assertIn("error", self.send("Start", level=["1=1"]))
+        self.assertIn("error", self.send("Profile", mode="quiet"))
+        self.assertIn("error", self.send("Probe"))
+        self.assertFalse(self.send("Auto")["result"]["restore_failed"])
+        self.assertIn("result", self.send("Probe"))
 
     def test_lost_heartbeat(self):
         self.launch()

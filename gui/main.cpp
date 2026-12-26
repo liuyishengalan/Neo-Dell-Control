@@ -5,6 +5,7 @@
 #include <QApplication>
 #include <QClipboard>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -12,8 +13,16 @@
 #include <QJsonObject>
 #include <QLocale>
 #include <QMenu>
+#include <QDateTime>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QPainter>
+#include <QPainterPath>
+#include <QRegularExpression>
+#include <QVersionNumber>
 #include <QPointer>
 #include <QProcess>
+#include <QProcessEnvironment>
 #include <QQmlApplicationEngine>
 #include <QQuickStyle>
 #include <QQuickWindow>
@@ -27,6 +36,7 @@
 
 #ifdef Q_OS_WIN
 #include "../windows/traymenu.h"
+#include <QtCore/qt_windows.h>
 #else
 using TrayMenu = QMenu;
 #endif
@@ -259,6 +269,74 @@ class Backend final : public QObject {
     support.closeWriteChannel();
   }
   Q_PROPERTY(bool busy READ busy NOTIFY updated)
+  Q_PROPERTY(QString releaseStatus MEMBER releaseStatus NOTIFY releaseChanged)
+  Q_PROPERTY(QVariantMap charge MEMBER charge NOTIFY chargeChanged)
+  Q_PROPERTY(QString chargeOperation MEMBER chargeOperation NOTIFY chargeChanged)
+  QVariantMap charge;
+  QString chargeOperation;
+  QElapsedTimer chargeAge;
+  void finishCharge(QVariantMap result) {
+    chargeOperation.clear();
+    charge = result;
+    chargeAge.restart();
+    emit chargeChanged();
+  }
+  QString releaseStatus;
+  int lastWatts = -1;
+  static QIcon adapterIcon(int watts) {
+    const auto original = QApplication::windowIcon();
+    if (watts <= 0 || watts > 1000)
+      return original;
+    // The shell owns the tray cell. Keep the badge inside each native size
+    // and fit the glyph outlines rather than scaling a low-DPI screenshot.
+    QFont font = QApplication::font();
+    font.setPixelSize(32);
+    font.setWeight(QFont::Bold);
+    QPainterPath label;
+    label.addText(0, 0, font, QString::number(watts) + "W");
+    const QRectF ink = label.boundingRect();
+    QIcon icon;
+    for (int size : {16, 20, 24, 28, 32, 40, 48, 64}) {
+      QPixmap map(size, size);
+      map.fill(Qt::transparent);
+      QPainter paint(&map);
+      paint.setRenderHint(QPainter::Antialiasing);
+      paint.setRenderHint(QPainter::SmoothPixmapTransform);
+      const int logo = qRound(size * .81);
+      original.paint(&paint, (size - logo) / 2, 0, logo, logo);
+      const int height = qRound(size * .44);
+      const int pad = qMax(1, qRound(size * .065));
+      const int width = qMin(size, qRound((height - 2 * pad) * ink.width() / ink.height()) + 2 * pad);
+      const QRectF badge((size - width) / 2., size - height, width, height);
+      paint.setPen(Qt::NoPen);
+      paint.setBrush(QColor("#073957"));
+      paint.drawRoundedRect(badge, height * .36, height * .36);
+      paint.translate(badge.x() + pad, badge.y() + pad);
+      paint.scale((width - 2 * pad) / ink.width(), (height - 2 * pad) / ink.height());
+      paint.translate(-ink.topLeft());
+      paint.fillPath(label, Qt::white);
+      paint.end();
+      icon.addPixmap(map);
+    }
+    return icon;
+  }
+#ifdef Q_OS_WIN
+  Q_PROPERTY(QString startupState MEMBER startupState NOTIFY startupChanged)
+  Q_PROPERTY(bool startupBusy MEMBER startupBusy NOTIFY startupChanged)
+  Q_PROPERTY(bool startupError MEMBER startupError NOTIFY startupChanged)
+  Q_PROPERTY(QString startupPath READ startupPath CONSTANT)
+  QString startupState;
+  bool startupBusy = false, startupError = false;
+  void finishStartup(QProcess *process, bool ok) {
+    QString value = QString::fromUtf8(process->readAllStandardOutput()).trimmed();
+    startupError = !ok || (value != "on" && value != "off" && value != "other");
+    if (!startupError)
+      startupState = value;
+    startupBusy = false;
+    process->deleteLater();
+    emit startupChanged();
+  }
+#endif
   Q_PROPERTY(bool trayAvailable READ trayAvailable CONSTANT)
   Q_PROPERTY(QString logo READ logo CONSTANT)
   QSystemTrayIcon tray;
@@ -274,6 +352,13 @@ class Backend final : public QObject {
     const bool unconfirmed = state.value("active").toBool() ||
                              state.value("restore_failed").toBool();
     state.clear();
+#ifdef Q_OS_LINUX
+    state["service_unavailable"] = true;
+#endif
+    charge.clear();
+    chargeAge.invalidate();
+    chargeOperation.clear();
+    emit chargeChanged();
     if (unconfirmed)
       state["restore_failed"] = true;
     triedProbe = false;
@@ -293,7 +378,7 @@ class Backend final : public QObject {
   }
   void request(QString method, QVariantMap plan = {}) {
     const bool action = method != "State" && method != "Probe";
-    if (action && pending)
+    if (action && (pending || chargeOperation == "writing"))
       return;
     if (action) {
       pending = true;
@@ -312,6 +397,17 @@ class Backend final : public QObject {
   void receive(const QString &method, const QVariantMap &obj,
                const QString &error) {
     const bool action = method != "State" && method != "Probe";
+    if (method == "Charge") {
+      // Charge acknowledgements do not complete a pending fan command.
+      if (chargeOperation.isEmpty())
+        return;
+      if (!error.isEmpty())
+        finishCharge({{"status", "failed"}});
+      else if (obj.value("status") != "pending")
+        finishCharge(obj);
+      emit updated();
+      return;
+    }
     if (action)
       pending = false;
     if (method == "State")
@@ -359,6 +455,8 @@ class Backend final : public QObject {
         emit discovered();
       } else {
         state = obj;
+        if (method == "State" && state.contains("charge"))
+          finishCharge(state.take("charge").toMap());
         auto activeTables = obj.value("tables").toMap();
         if (!activeTables.isEmpty() && activeTables != levels) {
           levels = activeTables;
@@ -366,9 +464,19 @@ class Backend final : public QObject {
         }
       }
     }
+    if (method == "Profile")
+      emit profileFinished(error.isEmpty());
     emit updated();
-    if (method == "State")
+    if (method == "State") {
       autoProbe();
+#ifdef Q_OS_WIN
+      // Warm the in-memory cache after monitoring is online, never before
+      // the first sample or during a fan session.
+      if (charge.isEmpty() && state.contains("active") && !readings.value("model").toString().isEmpty()
+          && !QCoreApplication::arguments().contains("--smoke-test"))
+        chargeLimit(-1, -1);
+#endif
+    }
   }
 
 public:
@@ -414,6 +522,106 @@ public:
       window->show();
     window->raise();
     window->requestActivate();
+  }
+#ifdef Q_OS_WIN
+  QString startupPath() const {
+    return QDir::toNativeSeparators(QCoreApplication::applicationFilePath());
+  }
+  Q_INVOKABLE void startup(const QString &mode) {
+    if (startupBusy || (mode != "status" && mode != "on" && mode != "off") ||
+        QCoreApplication::arguments().contains("--smoke-test"))
+      return;
+    QFile script(":/startup.ps1");
+    wchar_t system[MAX_PATH];
+    const auto length = GetSystemDirectoryW(system, MAX_PATH);
+    if (!length || length >= MAX_PATH || !script.open(QIODevice::ReadOnly)) {
+      startupError = true;
+      emit startupChanged();
+      return;
+    }
+    startupBusy = true;
+    startupError = false;
+    emit startupChanged();
+    auto job = new QProcess(this);
+    const auto shell = QString::fromWCharArray(system) + "/WindowsPowerShell/v1.0";
+    auto env = QProcessEnvironment::systemEnvironment();
+    env.insert("DELL_CONTROL_EXE", startupPath());
+    env.insert("DELL_CONTROL_STARTUP", mode);
+    env.insert("PSModulePath", QDir::toNativeSeparators(shell + "/Modules"));
+    job->setProcessEnvironment(env);
+    job->setWorkingDirectory(shell);
+    connect(job, &QProcess::finished, this, [this, job](int code, auto status) {
+      finishStartup(job, status == QProcess::NormalExit && !code);
+    });
+    connect(job, &QProcess::errorOccurred, this, [this, job](auto error) {
+      if (error == QProcess::FailedToStart)
+        finishStartup(job, false);
+    });
+    QTimer::singleShot(20000, job, [job] {
+      if (job->state() != QProcess::NotRunning)
+        job->kill();
+    });
+    job->start(shell + "/powershell.exe", {"-NoProfile", "-NonInteractive",
+               "-Command", QString::fromUtf8(script.readAll())});
+  }
+#endif
+  Q_INVOKABLE void chargeLimit(int start, int stop) {
+#ifdef Q_OS_WIN
+    const bool query = start == -1 && stop == -1;
+    if (!chargeOperation.isEmpty() || busy() || !state.contains("active") ||
+        state.value("active").toBool() || state.value("restore_failed").toBool())
+      return;
+    if (query && chargeAge.isValid() && chargeAge.elapsed() < 60000 && charge.value("status") != "failed")
+      return;
+    chargeOperation = query ? "reading" : "writing";
+    emit chargeChanged();
+    emit updated();
+    // Do not set pending: the State timer must keep collecting live samples.
+    transport->send("Charge", {{"start", start}, {"stop", stop}});
+#else
+    Q_UNUSED(start)
+    Q_UNUSED(stop)
+#endif
+  }
+  Q_INVOKABLE void notifyInfo(const QString &text) {
+    if (tray.isVisible())
+      tray.showMessage("Dell Control", text, QSystemTrayIcon::Information);
+  }
+  Q_INVOKABLE void checkRelease(bool automatic) {
+    if (releaseStatus == "checking" || QCoreApplication::arguments().contains("--smoke-test"))
+      return;
+    const auto now = QDateTime::currentSecsSinceEpoch();
+    const auto last = QSettings().value("updates/last", 0).toLongLong();
+    if (automatic && now >= last && now - last < 86400)
+      return;
+    releaseStatus = "checking";
+    emit releaseChanged();
+    auto network = new QNetworkAccessManager(this);
+    QNetworkRequest req(QUrl("https://api.github.com/repos/liuyishengalan/Neo-Dell-Control/releases/latest"));
+    req.setRawHeader("User-Agent", "Neo-Dell-Control");
+    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::SameOriginRedirectPolicy);
+    req.setTransferTimeout(12000);
+    auto reply = network->get(req);
+    connect(reply, &QNetworkReply::finished, this, [this, automatic, network, reply, now] {
+      const auto obj = QJsonDocument::fromJson(reply->readAll()).object();
+      const auto tag = obj.value("tag_name").toString();
+      const auto current = QCoreApplication::applicationVersion();
+      const QRegularExpression format("^v[0-9]+[.][0-9]+[.][0-9]+$");
+      releaseStatus = "failed";
+      if (!reply->error() && format.match(tag).hasMatch() && format.match(current).hasMatch() &&
+          !obj.value("prerelease").toBool() && !obj.value("draft").toBool()) {
+        const bool newer = QVersionNumber::fromString(tag.mid(1)) > QVersionNumber::fromString(current.mid(1));
+        releaseStatus = newer ? tag : "current";
+        QSettings settings;
+        settings.setValue("updates/last", now);
+        if (automatic && newer && settings.value("updates/notified") != tag) {
+          notifyInfo(strings["NewRelease"].toString() + " " + tag);
+          settings.setValue("updates/notified", tag);
+        }
+      }
+      network->deleteLater();
+      emit releaseChanged();
+    });
   }
   Q_INVOKABLE void diagnostics(bool copy = false) {
     copyAfterTrace = copy;
@@ -548,6 +756,10 @@ public:
   Q_INVOKABLE void apply(QVariantMap plan) { request("Apply", plan); }
   void setupTray(QQuickWindow *window, TrayMenu *menu) {
     this->window = window;
+#ifdef Q_OS_WIN
+    // A hidden login window still needs an HWND to receive power broadcasts.
+    window->create();
+#endif
     if (!trayAvailable())
       return;
     tray.setIcon(QApplication::windowIcon());
@@ -557,6 +769,41 @@ public:
         Show();
     });
     auto open = menu->addAction("", this, &Backend::Show);
+    auto modes = new TrayMenu;
+    auto presets = new TrayMenu;
+    for (auto sub : {modes, presets}) {
+      sub->setParent(menu, sub->windowFlags());
+      menu->addMenu(sub);
+#ifdef Q_OS_WIN
+      sub->configure(window, nullptr, nullptr, nullptr);
+      sub->menuAction()->setData(QChar(sub == modes ? 0xE945 : 0xE713));
+#endif
+    }
+    connect(menu, &QMenu::aboutToShow, this, [this, modes, presets, window] {
+      modes->clear();
+      presets->clear();
+      const QStringList codes{"balanced", "cool", "quiet", "performance"};
+      const QStringList names{"Optimized", "Cool", "Quiet", "UltraPerformance"};
+      const auto available = readings.value("profiles").toStringList();
+      for (int i = 0; i < codes.size(); ++i) {
+        auto code = codes[i];
+        auto action = modes->addAction(strings[names[i]].toString(), this, [this, code] {
+          if (!busy() && !state.value("restore_failed").toBool() &&
+              readings.value("profiles").toStringList().contains(code))
+            profile(code);
+        });
+        action->setEnabled(available.contains(code));
+        action->setCheckable(true);
+        action->setChecked(code == readings.value("profile").toString());
+        if (action->isChecked())
+          action->setData(QChar(0xE73E));
+      }
+      modes->menuAction()->setEnabled(!available.isEmpty() && !busy() && !state.value("restore_failed").toBool());
+      const auto plans = window->property("trayPlans").toStringList();
+      for (const auto &name : plans)
+        presets->addAction(name, this, [this, name] { emit quickPlan(name); });
+      presets->menuAction()->setEnabled(!plans.isEmpty() && !busy() && window->property("ready").toBool());
+    });
     auto restore = menu->addAction("", this, &Backend::restore);
     menu->addSeparator();
     auto exit = menu->addAction(
@@ -564,7 +811,9 @@ public:
 #ifdef Q_OS_WIN
     menu->configure(window, open, restore, exit);
 #endif
-    auto translate = [this, open, restore, exit] {
+    auto translate = [this, open, restore, exit, modes, presets] {
+      modes->setTitle(strings["ThermalMode"].toString());
+      presets->setTitle(strings["Plans"].toString());
       open->setText(strings["OpenApp"].toString());
       restore->setText(strings["BiosAuto"].toString());
       exit->setText(strings["ExitApp"].toString());
@@ -591,6 +840,19 @@ public:
     auto refreshTray = [this] {
       QStringList lines{"Dell Control"};
       auto temps = readings.value("temperatures_C").toMap();
+      const auto live = state.value("temperatures_C").toMap();
+      if (live.contains("temp1"))
+        temps["temp1"] = live["temp1"];
+      else if (!temps.contains("temp1") && temps.contains("coretemp"))
+        temps["temp1"] = temps["coretemp"];
+      const int rating = readings.value("ac_online").toBool() ? state.value("adapter_W").toInt() : 0;
+      const int badge = this->window && this->window->property("showAdapterBadge").toBool() ? rating : 0;
+      if (lastWatts != badge) {
+        tray.setIcon(adapterIcon(badge));
+        lastWatts = badge;
+      }
+      if (rating > 0)
+        lines << strings["Adapter"].toString() + " " + QString::number(rating) + " W";
       if (temps.contains("temp1"))
         lines << temps["temp1"].toString() + " °C";
       auto watts = state.value("power_W").toMap();
@@ -675,7 +937,7 @@ public:
                 emit discovered();
               }
               readings = sample;
-              if (deviceId.isEmpty())
+              if (deviceId.isEmpty() && !readings.value("model").toString().isEmpty())
                 loadDevice();
               emit sampled();
               autoProbe();
@@ -717,7 +979,7 @@ public:
   QVariantMap session() const { return state; }
   QVariantMap tables() const { return levels; }
   QString error() const { return message; }
-  bool busy() const { return pending || probing; }
+  bool busy() const { return pending || probing || chargeOperation == "writing"; }
   Q_INVOKABLE void probe() {
     if (busy())
       return;
@@ -733,6 +995,13 @@ public:
   Q_INVOKABLE void start(QVariantMap plan) { request("Start", plan); }
   Q_INVOKABLE void stop() { request("Stop"); }
 signals:
+#ifdef Q_OS_WIN
+  void startupChanged();
+#endif
+  void profileFinished(bool ok);
+  void quickPlan(QString name);
+  void releaseChanged();
+  void chargeChanged();
   void browserImportRequested(bool openBrowser);
   void deviceChanged();
   void languageChanged();
@@ -743,8 +1012,21 @@ signals:
   void discovered();
 };
 
+static bool isArmMachine() {
+#ifdef Q_OS_WIN
+  // Ask for the native machine even when this process runs under emulation.
+  USHORT process = 0, native = 0;
+  if (IsWow64Process2(GetCurrentProcess(), &process, &native))
+    return native == IMAGE_FILE_MACHINE_ARM64 || native == IMAGE_FILE_MACHINE_ARMNT;
+#endif
+  const auto cpu = QSysInfo::currentCpuArchitecture().toLower();
+  return cpu.startsWith("arm") || cpu == "aarch64" ||
+         QSysInfo::buildCpuArchitecture() == "arm64";
+}
+
 int main(int argc, char **argv) {
   QApplication app(argc, argv);
+  app.setApplicationVersion(DELL_RELEASE_TAG);
   app.setDesktopFileName("dell-control");
   app.setWindowIcon(QIcon(":/control.ico"));
   app.setOrganizationName("DellControl");
@@ -759,7 +1041,13 @@ int main(int argc, char **argv) {
   backend.startMonitoring();
 #endif
   QQmlApplicationEngine engine;
-  engine.setInitialProperties({{"backend", QVariant::fromValue(&backend)}});
+  QVariantMap properties{{"backend", QVariant::fromValue(&backend)},
+                         {"armBeta", isArmMachine()}};
+#ifdef Q_OS_WIN
+  if (!smoke && app.arguments().contains("--tray") && backend.trayAvailable())
+    properties.insert("startHidden", true);
+#endif
+  engine.setInitialProperties(properties);
   engine.load(QUrl("qrc:/Main.qml"));
   if (engine.rootObjects().isEmpty())
     return 1;

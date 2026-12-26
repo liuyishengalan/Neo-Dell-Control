@@ -14,7 +14,6 @@
 #include <QWebEngineScript>
 #include <QWebEngineSettings>
 #include <QWebEngineView>
-#include <QtWebEngineCore/qtwebenginecoreversion.h>
 #include <cstdio>
 #include <sys/stat.h>
 
@@ -72,7 +71,7 @@ int main(int argc, char **argv) {
   QWebEngineProfile profile(QStringLiteral("DellSupport"));
   profile.setHttpCacheType(QWebEngineProfile::MemoryHttpCache);
   profile.setHttpAcceptLanguage(locale);
-#if QTWEBENGINECORE_VERSION >= QT_VERSION_CHECK(6, 11, 0)
+#ifdef DELL_ONLY_PERSISTENT_COOKIES
   profile.setPersistentCookiesPolicy(QWebEngineProfile::OnlyPersistentCookies);
 #endif
   QObject::connect(&profile, &QWebEngineProfile::downloadRequested, &profile,

@@ -4,6 +4,7 @@ import QtQuick.Layouts
 import QtQuick.Shapes
 import QtCore
 import "ManualTargets.js" as ManualTargets
+import "LinuxSetup.js" as LinuxSetup
 
 ApplicationWindow {
     id: root
@@ -12,7 +13,9 @@ ApplicationWindow {
     height: 790
     minimumWidth: 990
     minimumHeight: 680
-    visible: true
+    property bool armBeta: false
+    property bool startHidden: false
+    visible: !startHidden
     title: "Dell Control"
     flags: Qt.Window | Qt.FramelessWindowHint
     readonly property bool windows: Qt.platform.os === "windows"
@@ -62,7 +65,7 @@ ApplicationWindow {
     }
     property int page: 0
     Repeater {
-        model: 5
+        model: root.pages.length
         delegate: Item {
             required property int index
             Shortcut {
@@ -95,7 +98,7 @@ ApplicationWindow {
     palette.base: surface
     palette.highlight: accent
     font.pixelSize: 14
-    readonly property var pages: [root.words.Overview, root.words.FanControl, root.words.Temperatures, root.words.PowerAndBattery, root.words.DeviceAndSupport]
+    readonly property var pages: [root.words.Overview, root.words.FanControl, root.words.Temperatures, root.words.PowerAndBattery, root.words.DeviceAndSupport, root.words.Plans]
     readonly property var d: backend.data
     readonly property var s: backend.session
     property var fans: []
@@ -179,7 +182,12 @@ ApplicationWindow {
         showTag = false
     onVisibilityChanged: if (root.visibility === Window.Minimized)
         showTag = false
-    onPageChanged: showTag = false
+    onPageChanged: {
+        showTag = false;
+        if (page === 3) readCharge();
+        if (windows && page === 4)
+            backend.startup("status");
+    }
     onActiveChanged: if (!active)
         showTag = false
     property double hotSince: -1
@@ -222,6 +230,7 @@ ApplicationWindow {
     readonly property bool initializing: !!d.initializing && !online && !backend.error && !unconfirmed
     readonly property string statusText: initializing ? words.Sampling : unconfirmed ? words.RestoreUnconfirmed : !online ? words.Disconnected :
                                          running ? (s.remaining_s == null ? words.Continuous : words.TimeLeft + Math.ceil(s.remaining_s) + " s") : words.NotControlled
+    readonly property var linuxGuide: windows ? null : LinuxSetup.guide(d, s, Qt.application.version, unconfirmed)
     readonly property string notice: {
         if (initializing)
             return words.Waiting + "…";
@@ -231,12 +240,10 @@ ApplicationWindow {
             return backend.error || alertText || serviceNotice() || words.ControlFailed;
         if (windows && (!d.module || !online))
             return words.WindowsMonitorOnly;
-        if (!d.module)
-            return "Monitoring only. Load dell_fan.ko for control.";
-        if (!online)
-            return "Start dell-control.service to control fans.";
-        if (s.version < 4)
-            return "Update and restart dell-control.service for all controls.";
+        if (linuxGuide)
+            return words[linuxGuide.issue];
+        if (!d.module || !online)
+            return words.Sampling;
         if (!ready)
             return words.IncompleteFanData;
         if (!running)
@@ -247,7 +254,16 @@ ApplicationWindow {
     }
     Settings {
         id: saved
+        objectName: "preferences"
         property bool animations: true
+        property string plans: "[]"
+        property string acPlan: ""
+        property string dcPlan: ""
+        property string autoLayout: ""
+        property bool automatic: false
+        property bool adapterBadge: true
+        property bool adapterNotice: true
+        property bool checkUpdates: true
         property string preset: ""
         property string layoutKey: ""
         property string plan: ""
@@ -263,6 +279,186 @@ ApplicationWindow {
         property int delay: 10
     }
     readonly property string layoutKey: JSON.stringify([d.model, d.bios, backend.tables])
+    property var library: {
+        try {
+            let list = JSON.parse(saved.plans);
+            if (Array.isArray(list))
+                return list.filter(p => p && typeof p.name === "string" && p.manual && p.maps);
+        } catch (_) {}
+        return [];
+    }
+    function validPreset(p) {
+        if (p.layout !== layoutKey || typeof p.curve !== "boolean" || typeof p.timed !== "boolean" ||
+                ![30, 60, 300, 600, 1800, 3600].includes(p.seconds) || !p.name.trim())
+            return false;
+        let targets = p.curve ? p.maps : p.manual;
+        let keys = Object.keys(targets);
+        return keys.length > 0 && keys.every(k => {
+            let target = targets[k];
+            if (!fans.includes(k) || !target) return false;
+            if (!p.curve) return [1, 2].includes(target.mode) && Number.isInteger(target.value)
+                && target.value >= 0 && target.value <= (target.mode === 1 ? levels(k).length - 1 : maximum(k));
+            return [3, 4].includes(target.mode) && Array.isArray(target.points) && target.points.length >= 2 &&
+                target.points.every(n => Array.isArray(n) && n.length === 2 && n.every(Number.isInteger));
+        });
+    }
+    readonly property var compatible: library.filter(p => validPreset(p))
+    readonly property list<string> trayPlans: compatible.map(p => p.name)
+    readonly property bool showAdapterBadge: saved.adapterBadge
+    property string chosenName: ""
+    readonly property var chosenPlan: compatible.find(p => p.name === chosenName) || compatible[0]
+    property string reviewProfile: ""
+    property var afterProfile: null
+    property int lastPower: -1
+    property int nextPower: -1
+    property bool awaitingWatts: false
+    property int waitSamples: 0
+    function saveNamed(name, mode) {
+        if (!ready || !name || compatible.some(p => p.name === name))
+            return;
+        let p = {name, layout: layoutKey, profile: mode, manual, maps, otherTargets, curve, seconds, timed};
+        saved.plans = JSON.stringify(library.concat([p]));
+        chosenName = name;
+    }
+    function forget(p) {
+        if (!p) return;
+        if (saved.autoLayout === p.layout && (saved.acPlan === p.name || saved.dcPlan === p.name)) {
+            saved.automatic = false;
+            if (saved.acPlan === p.name) saved.acPlan = "";
+            if (saved.dcPlan === p.name) saved.dcPlan = "";
+        }
+        saved.plans = JSON.stringify(library.filter(v => v.layout !== p.layout || v.name !== p.name));
+    }
+    function loadNamed(p) {
+        if (!ready || !p || p.layout !== layoutKey) return false;
+        let copy = JSON.parse(JSON.stringify(p));
+        manual = copy.manual;
+        maps = copy.maps;
+        otherTargets = copy.otherTargets || {};
+        alternates = ({});
+        timed = !!copy.timed;
+        seconds = copy.seconds;
+        curve = !!copy.curve;
+        chosenName = p.name;
+        return true;
+    }
+    function planPayload(p) {
+        return payload(false, p.curve ? p.maps : p.manual, p.timed ? p.seconds : 0);
+    }
+    function runPlan(p, direct) {
+        if (!p || !validPreset(p) || !ready || backend.busy || quitting || unconfirmed ||
+                (p.profile && !(d.profiles || []).includes(p.profile))) {
+            backend.alert(words.PlanUnavailable);
+            return;
+        }
+        let plan = planPayload(p);
+        if (!direct) {
+            reviewProfile = p.profile || "";
+            confirm.preset = p;
+            submitted = plan;
+            confirm.reviewedLayout = layoutKey;
+            confirm.updateOnly = running;
+            confirm.open();
+            return;
+        }
+        loadNamed(p);
+        execute(plan, p.profile);
+    }
+    function execute(plan, mode) {
+        if (!ready || backend.busy || quitting || unconfirmed) return;
+        if (mode && mode !== d.profile) {
+            if (!(d.profiles || []).includes(mode)) {
+                backend.alert(words.PlanUnavailable);
+                return;
+            }
+            afterProfile = {plan, layout: layoutKey, active: running};
+            backend.profile(mode);
+            return;
+        }
+        awaitingControlResult = pendingRecovery = true;
+        if (running) backend.apply(plan);
+        else backend.start(plan);
+    }
+    function powerSample() {
+        if (d.ac_online == null || !online) {
+            nextPower = lastPower = -1;
+            awaitingWatts = false;
+            return;
+        }
+        let ac = d.ac_online ? 1 : 0;
+        if (lastPower === -1) {
+            lastPower = ac;
+            return;
+        }
+        if (ac !== lastPower) {
+            lastPower = ac;
+            nextPower = switchTimer.running ? -1 : ac;
+            if (nextPower < 0) switchTimer.stop();
+            else switchTimer.restart();
+            awaitingWatts = !!ac && saved.adapterNotice;
+            waitSamples = 0;
+        } else if (awaitingWatts && saved.adapterNotice && ac) {
+            if (adapterWatts > 0 || ++waitSamples >= 6) {
+                awaitingWatts = false;
+                backend.notifyInfo(words.PluggedIn + " · " + words.Adapter + " " +
+                                   (adapterWatts > 0 ? adapterWatts + " W" : words.Unavailable));
+            }
+        }
+    }
+    function switchPower() {
+        const ac = nextPower;
+        nextPower = -1;
+        if (ac < 0 || !online || ac !== lastPower || !saved.automatic || saved.autoLayout !== layoutKey)
+            return;
+        const name = ac ? saved.acPlan : saved.dcPlan;
+        if (!name) return;
+        if (confirm.visible || profileDialog.visible || chargeDialog.visible || quitting || backend.busy || !ready) {
+            backend.alert(words.PlanUnavailable);
+            return;
+        }
+        runPlan(compatible.find(p => p.name === name), true);
+    }
+    Timer {
+        id: switchTimer
+        interval: 2300
+        onTriggered: root.switchPower()
+    }
+    Timer {
+        objectName: "startupUpdateTimer"
+        running: saved.checkUpdates
+        interval: 15000
+        onTriggered: backend.checkRelease(true)
+    }
+    Timer {
+        objectName: "periodicUpdateTimer"
+        running: saved.checkUpdates
+        interval: 3600000
+        repeat: true
+        onTriggered: backend.checkRelease(true)
+    }
+    readonly property var charging: backend.charge || ({})
+    readonly property bool savingCharge: backend.chargeOperation === "writing"
+    readonly property bool readingCharge: backend.chargeOperation === "reading"
+    function readCharge() {
+        if (savingCharge || readingCharge) return;
+        if (!windows || page !== 3 || !online || running || unconfirmed) return;
+        if (backend.busy) chargeRetry.restart();
+        else backend.chargeLimit(-1, -1);
+    }
+    Timer {
+        id: chargeRetry
+        interval: 500
+        onTriggered: root.readCharge()
+    }
+    onRunningChanged: if (!running) Qt.callLater(readCharge)
+    onOnlineChanged: {
+        if (!online) {
+            switchTimer.stop();
+            nextPower = lastPower = -1;
+            awaitingWatts = false;
+            afterProfile = null;
+        } else Qt.callLater(readCharge);
+    }
     function levels(k) {
         return backend.tables[k.slice(3)] || [];
     }
@@ -349,7 +545,7 @@ ApplicationWindow {
         manual = a;
     }
     readonly property var maxRpmPlan: ManualTargets.maxRpmPlan(fans, backend.tables)
-    function payload(boost) {
+    function payload(boost, targets = draft, duration = timed ? seconds : 0) {
         if (boost)
             return maxRpmPlan;
         let out = {
@@ -357,10 +553,10 @@ ApplicationWindow {
             rpm: [],
             level_curve: [],
             curve: [],
-            seconds: timed ? seconds : 0
+            seconds: duration
         };
         for (let k of fans) {
-            let p = draft[k];
+            let p = targets[k];
             if (!p)
                 continue;
             let v = p.mode >= 3 ? p.points.map(n => n.join(":")).join(",") : p.value;
@@ -431,6 +627,8 @@ ApplicationWindow {
         if (!submitted.level)
             return "";
         let summary = [running && s.duration_s === submitted.seconds ? statusText : submitted.seconds ? words.RestoreAfter + submitted.seconds + words.SecondsSuffix : words.UntimedSession];
+        if (reviewProfile)
+            summary.push(words.ThermalMode + " · " + modeNames[profiles.indexOf(reviewProfile)] + " · " + words.SavedInBios);
         let warning = caution(submitted);
         if (warning)
             summary.push(warning);
@@ -452,6 +650,8 @@ ApplicationWindow {
         diagnostics.open();
     }
     function review(boost) {
+        confirm.preset = null;
+        reviewProfile = "";
         let plan = payload(boost);
         if (!plan)
             return;
@@ -478,7 +678,7 @@ ApplicationWindow {
         if (backend.trayAvailable) {
             evt.accepted = false;
             hide();
-        } else if (running || unconfirmed) {
+        } else if (running || unconfirmed || savingCharge) {
             evt.accepted = false;
             exitApp();
         }
@@ -523,7 +723,29 @@ ApplicationWindow {
     }
     Connections {
         target: root.backend
+        function onQuickPlan(name) {
+            root.runPlan(root.compatible.find(p => p.name === name), true);
+        }
+        function onProfileFinished(ok) {
+            let next = root.afterProfile;
+            root.afterProfile = null;
+            if (!next) return;
+            if (ok && next.layout === root.layoutKey && next.active === root.running && root.ready && !root.backend.busy)
+                root.execute(next.plan, "");
+            else
+                backend.alert(root.words.PlanUnavailable);
+        }
         function onSampled() {
+            Qt.callLater(root.powerSample);
+            if (saved.preset && saved.layoutKey === root.layoutKey && !root.compatible.length) {
+                try {
+                    let old = JSON.parse(saved.preset);
+                    old.layout = root.layoutKey;
+                    old.name = root.words.FanControl;
+                    saved.plans = JSON.stringify(root.library.concat([old]));
+                    saved.preset = "";
+                } catch (_) {}
+            }
             if (saved.plan && !root.device.plan) {
                 root.backend.coverage(saved.plan, saved.since, saved.until);
                 if (root.device.plan) {
@@ -1729,6 +1951,315 @@ ApplicationWindow {
             }
         }
     }
+    component Choice: ComboBox {
+        id: picker
+        implicitHeight: 36
+        Layout.preferredWidth: 230
+        leftPadding: 13
+        rightPadding: 30
+        background: Rectangle {
+            color: root.canvasTone
+            radius: 9
+            border.color: picker.activeFocus || picker.hovered ? root.accent : root.edge
+        }
+        contentItem: Txt { textFormat: Text.PlainText; text: picker.displayText }
+        indicator: Glyph {
+            kind: "next"
+            rotation: 90
+            x: picker.width - 26
+            y: (picker.height - height) / 2
+            size: 14
+            tint: root.accent
+        }
+    }
+    component UpdateControls: RowLayout {
+        id: updates
+        Layout.fillWidth: true
+        readonly property string status: root.backend.releaseStatus
+        OptionCheck {
+            objectName: "dailyCheck"
+            text: root.words.AutoUpdate
+            checked: saved.checkUpdates
+            onToggled: saved.checkUpdates = checked
+        }
+        Hint {
+            objectName: "updateStatus"
+            Layout.fillWidth: true
+            horizontalAlignment: Text.AlignRight
+            color: updates.status === "failed" ? "#dc6435" : root.muted
+            text: updates.status === "checking" ? root.words.CheckingUpdates :
+                  updates.status === "current" ? root.words.CurrentVersion :
+                  updates.status === "failed" ? root.words.UpdateFailed : ""
+        }
+        Btn {
+            objectName: "openRelease"
+            visible: updates.status.startsWith("v")
+            text: root.words.NewRelease + " " + updates.status
+            suffix: "external"
+            link: true
+            onClicked: Qt.openUrlExternally("https://github.com/liuyishengalan/Neo-Dell-Control/releases/tag/" + updates.status)
+        }
+        Btn {
+            objectName: "manualCheck"
+            enabled: updates.status !== "checking"
+            text: root.words.CheckNow
+            onClicked: root.backend.checkRelease(false)
+        }
+    }
+    component PlansPage: ColumnLayout {
+        spacing: 14
+        Card {
+            Layout.fillHeight: true
+            Layout.preferredHeight: 210
+            ColumnLayout {
+                anchors.fill: parent
+                anchors.margins: 20
+                RowLayout {
+                    Head { text: root.words.FanControl }
+                    Space {}
+                    Btn {
+                        text: root.words.SavePreset
+                        primary: true
+                        enabled: root.ready && Object.keys(root.draft).length > 0
+                        onClicked: saveDialog.open()
+                    }
+                }
+                Hint {
+                    text: root.words.SaveHint
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                }
+                Rule {}
+                RowLayout {
+                    Choice {
+                        model: root.trayPlans
+                        Layout.fillWidth: true
+                        enabled: count > 0
+                        currentIndex: Math.max(0, root.trayPlans.indexOf(root.chosenName))
+                        displayText: root.chosenPlan?.name || root.words.NoPlans
+                        onActivated: i => root.chosenName = root.trayPlans[i]
+                    }
+                    Btn {
+                        text: root.words.LoadPreset
+                        enabled: root.ready && !!root.chosenPlan
+                        onClicked: if (root.loadNamed(root.chosenPlan)) root.page = 1
+                    }
+                    Btn {
+                        text: root.words.Apply
+                        chosen: true
+                        enabled: root.ready && !!root.chosenPlan && !backend.busy
+                        onClicked: root.runPlan(root.chosenPlan, false)
+                    }
+                    Btn {
+                        text: root.words.Delete
+                        enabled: !!root.chosenPlan
+                        onClicked: { removeDialog.item = root.chosenPlan; removeDialog.open(); }
+                    }
+                }
+                Hint {
+                    readonly property var plan: root.chosenPlan
+                    Layout.fillWidth: true
+                    text: !plan ? root.words.FanControl : [(plan.curve ? root.words.FanCurve : root.words.Manual),
+                        root.modeNames[root.profiles.indexOf(plan.profile)] || root.words.Unchanged,
+                        plan.timed ? plan.seconds + " s" : root.words.Continuous].join("   ·   ")
+                }
+            }
+        }
+        Card {
+            Layout.fillHeight: true
+            Layout.preferredHeight: 185
+            ColumnLayout {
+                anchors.fill: parent
+                anchors.margins: 20
+                RowLayout {
+                    Head { text: root.words.PowerSwitch }
+                    Space {}
+                    OptionCheck {
+                        text: root.words.Automatic
+                        checked: saved.automatic && saved.autoLayout === root.layoutKey
+                        enabled: checked || (root.ready && saved.autoLayout === root.layoutKey && (!!saved.acPlan || !!saved.dcPlan))
+                        nextCheckState: function() { return checkState; }
+                        onClicked: {
+                            if (checked) saved.automatic = false;
+                            else autoDialog.open();
+                        }
+                    }
+                }
+                RowLayout {
+                    spacing: 22
+                    Repeater {
+                        model: 2
+                        delegate: RowLayout {
+                            required property int index
+                            Layout.fillWidth: true
+                            Layout.preferredWidth: 1
+                            Glyph {
+                                kind: index ? "battery" : "power"
+                                tint: root.accent
+                                size: 18
+                            }
+                            Txt { text: index ? root.words.OnBattery : root.words.PluggedIn }
+                            Choice {
+                                model: [root.words.Unchanged].concat(Array.from(root.trayPlans))
+                                Layout.fillWidth: true
+                                Layout.preferredWidth: 140
+                                enabled: root.ready
+                                currentIndex: saved.autoLayout !== root.layoutKey ? 0 :
+                                    1 + root.trayPlans.indexOf(index ? saved.dcPlan : saved.acPlan)
+                                onActivated: i => {
+                                    saved.automatic = false;
+                                    if (saved.autoLayout !== root.layoutKey) {
+                                        saved.autoLayout = root.layoutKey;
+                                        saved.dcPlan = saved.acPlan = "";
+                                    }
+                                    if (index) saved.dcPlan = root.trayPlans[i - 1] || "";
+                                    else saved.acPlan = root.trayPlans[i - 1] || "";
+                                }
+                            }
+                        }
+                    }
+                }
+                Hint {
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    text: root.words.PowerSwitchHint
+                }
+            }
+        }
+        Card {
+            Layout.fillHeight: true
+            Layout.preferredHeight: 126
+            ColumnLayout {
+                anchors.fill: parent
+                anchors.margins: 20
+                RowLayout {
+                    Head { text: root.words.Background }
+                    Space {}
+                    Hint { text: "Dell Control  " + Qt.application.version }
+                }
+                RowLayout {
+                    OptionCheck {
+                        text: root.words.TrayAdapter
+                        checked: saved.adapterBadge
+                        onToggled: saved.adapterBadge = checked
+                    }
+                    OptionCheck {
+                        text: root.words.AdapterAlert
+                        checked: saved.adapterNotice
+                        onToggled: saved.adapterNotice = checked
+                    }
+                }
+            }
+        }
+    }
+    component ChargeThumb: Rectangle {
+        required property RangeSlider band
+        required property real position
+        required property bool active
+        required property string label
+        width: 18
+        height: 18
+        radius: 9
+        x: Math.round(band.leftPadding + position * (band.availableWidth - width))
+        y: Math.round((band.height - height) / 2)
+        color: active ? root.accent : root.surface
+        border.color: root.accent
+        border.width: active ? 3 : 2
+        Accessible.name: label
+        Rectangle {
+            anchors.centerIn: parent
+            width: 6
+            height: 6
+            radius: 3
+            color: parent.active ? root.surface : root.accent
+        }
+    }
+    component ChargeRange: ColumnLayout {
+        id: editor
+        spacing: 4
+        readonly property var limits: root.charging
+        readonly property int low: Math.round(chargeSlider.first.value)
+        readonly property int high: Math.round(chargeSlider.second.value)
+        readonly property bool valid: low >= limits.minStart && low <= limits.maxStart &&
+                                      high >= limits.minStop && high <= limits.maxStop && high - low >= 5
+        readonly property bool custom: limits.mode === "Custom"
+        enabled: root.online && !root.running && !root.unconfirmed && !backend.busy && !root.readingCharge
+        function resetValues() {
+            if (limits.mode && !root.savingCharge && !root.readingCharge)
+                chargeSlider.setValues(limits.start, limits.stop);
+        }
+        Component.onCompleted: if (limits.mode) chargeSlider.setValues(limits.start, limits.stop)
+        onLimitsChanged: Qt.callLater(resetValues)
+        RowLayout {
+            spacing: 6
+            Hint {
+                Layout.fillWidth: true
+                text: root.savingCharge ? root.words.ApplyingChanges :
+                      root.words.StartCharge + " " + editor.low + "%    ·    " +
+                      root.words.StopCharge + " " + editor.high + "%"
+                font.weight: Font.DemiBold
+                color: root.ink
+            }
+            Btn {
+                text: root.words.Standard
+                chosen: editor.limits.mode === "Standard"
+                visible: !!editor.limits.standard
+                enabled: !chosen
+                horizontalPadding: 10
+                implicitHeight: 29
+                onClicked: chargeDialog.review(0, 0)
+            }
+            Btn {
+                objectName: "applyCharge"
+                text: root.words.Apply
+                enabled: editor.valid && (!editor.custom || editor.low !== editor.limits.start || editor.high !== editor.limits.stop)
+                primary: true
+                horizontalPadding: 10
+                implicitHeight: 29
+                onClicked: chargeDialog.review(editor.low, editor.high)
+            }
+        }
+        RangeSlider {
+            id: chargeSlider
+            objectName: "chargeRange"
+            Layout.fillWidth: true
+            implicitHeight: 26
+            padding: 0
+            from: editor.limits.minStart ?? 50
+            to: editor.limits.maxStop ?? 100
+            stepSize: 1
+            snapMode: RangeSlider.SnapAlways
+            first.onMoved: first.value = Math.min(first.value, editor.limits.maxStart, second.value - 5)
+            second.onMoved: second.value = Math.max(second.value, editor.limits.minStop, first.value + 5)
+            first.handle: ChargeThumb {
+                band: chargeSlider
+                position: chargeSlider.first.visualPosition
+                active: chargeSlider.first.pressed || chargeSlider.first.hovered || activeFocus
+                label: root.words.StartCharge
+            }
+            second.handle: ChargeThumb {
+                band: chargeSlider
+                position: chargeSlider.second.visualPosition
+                active: chargeSlider.second.pressed || chargeSlider.second.hovered || activeFocus
+                label: root.words.StopCharge
+            }
+            background: Rectangle {
+                x: 9
+                y: Math.round((chargeSlider.height - height) / 2)
+                width: chargeSlider.width - 18
+                height: 5
+                radius: 3
+                color: root.edge
+                Rectangle {
+                    x: chargeSlider.first.visualPosition * parent.width
+                    width: (chargeSlider.second.visualPosition - chargeSlider.first.visualPosition) * parent.width
+                    height: parent.height
+                    radius: 3
+                    color: root.accent
+                }
+            }
+        }
+    }
     component PowerCard: Card {
         required property bool batteryPage
         ColumnLayout {
@@ -1757,8 +2288,20 @@ ApplicationWindow {
                 }
             }
             Rule {}
+            Loader {
+                id: chargeEditor
+                active: batteryPage && root.windows && root.online && !root.running && !!root.charging.mode
+                visible: active
+                Layout.fillWidth: true
+                sourceComponent: ChargeRange {}
+            }
             Hint {
-                text: batteryPage ? root.words.BatteryHealthHint : root.words.PowerHint
+                visible: !chargeEditor.active || root.charging.status === "failed"
+                text: batteryPage && root.windows && root.running ? root.words.ChargeIdle :
+                      batteryPage && root.windows && root.readingCharge ? root.words.ChargeLimit + " · " + root.words.Waiting + "…" :
+                      batteryPage && root.windows && root.charging.status === "unsupported" ? root.words.ChargeUnavailable :
+                      batteryPage && root.windows && root.charging.status === "failed" ? root.words.ChargeFailed :
+                      batteryPage ? root.words.BatteryHealthHint : root.words.PowerHint
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
             }
@@ -1821,7 +2364,7 @@ ApplicationWindow {
                     required property int index
                     required property string modelData
                     x: 14
-                    y: index === 4 ? desktop.height - 73 : 103 + index * 51
+                    y: index === 4 ? desktop.height - 73 : 103 + (index === 5 ? 4 : index) * 51
                     width: 178
                     implicitHeight: 43
                     ToolTip.visible: hovered
@@ -1849,7 +2392,7 @@ ApplicationWindow {
                             }
                             Glyph {
                                 anchors.centerIn: parent
-                                kind: ["home", "", "temperature", "power", "info"][index]
+                                kind: ["home", "", "temperature", "power", "info", "tune"][index]
                                 visible: index !== 1
                                 tint: parent.tone
                                 size: 19
@@ -1910,11 +2453,11 @@ ApplicationWindow {
                 }
                 Btn {
                     glyph: "shield"
-                    text: root.words.FullMonitoring
+                    text: root.linuxGuide ? root.words.LinuxHelp : root.words.FullMonitoring
                     visible: root.page === 1 && !root.ready && !root.running && !root.s.restore_failed
-                    enabled: root.s.version >= 4 && !!d.module && !backend.busy
+                    enabled: !!root.linuxGuide || (root.s.version >= 4 && !!d.module && !backend.busy)
                     primary: true
-                    onClicked: backend.probe()
+                    onClicked: root.linuxGuide ? linuxHelp.open() : backend.probe()
                 }
                 Btn {
                     glyph: "menu"
@@ -2011,30 +2554,11 @@ ApplicationWindow {
                         MenuItem {
                             text: root.words.SavePreset
                             enabled: root.ready
-                            onTriggered: {
-                                saved.preset = JSON.stringify({
-                                    manual: root.manual,
-                                    otherTargets: root.otherTargets,
-                                    maps: root.maps,
-                                    seconds: root.seconds,
-                                    timed: root.timed,
-                                    curve: root.curve
-                                });
-                                saved.layoutKey = root.layoutKey;
-                            }
+                            onTriggered: saveDialog.open()
                         }
                         MenuItem {
-                            text: root.words.LoadPreset
-                            enabled: root.ready && saved.layoutKey === root.layoutKey && saved.preset.includes('"manual"')
-                            onTriggered: {
-                                let p = JSON.parse(saved.preset);
-                                root.otherTargets = p.otherTargets || {};
-                                root.manual = p.manual;
-                                root.maps = p.maps;
-                                root.timed = p.timed;
-                                root.seconds = p.seconds;
-                                root.curve = p.curve;
-                            }
+                            text: root.words.Plans
+                            onTriggered: root.page = 5
                         }
                         MenuItem {
                             text: root.words.Diagnostics
@@ -2363,7 +2887,7 @@ ApplicationWindow {
                         }
                     }
                     Card {
-                        Layout.preferredHeight: 159
+                        Layout.preferredHeight: 201
                         ColumnLayout {
                             anchors.fill: parent
                             anchors.margins: 20
@@ -2374,41 +2898,328 @@ ApplicationWindow {
                                 }
                                 Space {}
                                 Hint {
-                                    text: root.platformName + " 0.4.6    ·    © 2026 Yisheng Liu"
+                                    text: root.platformName + " " + Qt.application.version + "    ·    © 2026 Yisheng Liu"
                                 }
                             }
                             Rule {}
-                            Btn {
-                                suffix: "external"
-                                text: root.words.Developer + "    github.com/liuyishengalan"
-                                link: true
-                                onClicked: Qt.openUrlExternally("https://github.com/liuyishengalan")
+                            UpdateControls { objectName: "aboutUpdates" }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                Btn {
+                                    suffix: "external"
+                                    text: root.words.Developer + "    github.com/liuyishengalan"
+                                    link: true
+                                    onClicked: Qt.openUrlExternally("https://github.com/liuyishengalan")
+                                }
+                                Space {}
+                                OptionCheck {
+                                    objectName: "loginOption"
+                                    visible: root.windows
+                                    enabled: root.windows && !backend.startupBusy && !backend.startupError && !!backend.startupState
+                                    checked: root.windows && (backend.startupState === "on" || backend.startupState === "other")
+                                    text: root.words.StartInTray
+                                    nextCheckState: function() { return checkState; }
+                                    onClicked: {
+                                        if (checked)
+                                            backend.startup("off");
+                                        else
+                                            startupDialog.open();
+                                    }
+                                }
                             }
                             Hint {
-                                text: root.words.Disclaimer
+                                readonly property bool failed: root.windows && !!backend.startupError
+                                color: failed ? "#dc6435" : root.muted
+                                text: failed ? root.words.StartupFailed :
+                                      root.windows && backend.startupState === "other" ? root.words.StartupOther : root.words.Disclaimer
                                 Layout.fillWidth: true
                                 wrapMode: Text.Wrap
                             }
                         }
                     }
                 }
+                PlansPage { objectName: "profilesPage" }
             }
             RowLayout {
                 Rectangle {
                     width: 8
                     height: 8
                     radius: 4
-                    color: unconfirmed || backend.error || s.error || alertText ? "#dc6435" : online ? root.green : root.muted
+                    color: unconfirmed || backend.error || s.error || alertText || root.linuxGuide ? "#dc6435" : online ? root.green : root.muted
                 }
                 Hint {
                     text: backend.busy ? root.words.Waiting + "…" : root.notice
                     Layout.fillWidth: true
                 }
+                Btn {
+                    objectName: "linuxHelpButton"
+                    visible: !!root.linuxGuide
+                    text: root.words.LinuxHelp
+                    suffix: "next"
+                    link: true
+                    implicitHeight: 25
+                    onClicked: linuxHelp.open()
+                }
                 Hint {
+                    visible: !root.linuxGuide
                     text: root.initializing ? root.words.Sampling : root.online ? root.words.Connected : root.words.Disconnected
                 }
             }
         }
+    }
+    AppDialog {
+        id: linuxHelp
+        objectName: "linuxHelp"
+        anchors.centerIn: parent
+        width: Math.min(840, root.width - 48)
+        modal: true
+        title: root.words.LinuxHelp
+        standardButtons: Dialog.Close
+        property string copied: ""
+        readonly property var guide: root.linuxGuide
+        readonly property var steps: guide?.steps || []
+        onClosed: copied = ""
+        Timer {
+            id: copiedTimer
+            interval: 1800
+            onTriggered: linuxHelp.copied = ""
+        }
+        contentItem: ColumnLayout {
+            spacing: 10
+            RowLayout {
+                Head {
+                    Layout.fillWidth: true
+                    text: linuxHelp.guide ? root.words[linuxHelp.guide.issue] :
+                          root.d.module && root.online ? root.words.Connected : root.words.Disconnected
+                    color: linuxHelp.guide || !root.d.module || !root.online ? root.ink : root.green
+                }
+                Btn {
+                    visible: !!linuxHelp.guide?.showInstall
+                    suffix: "external"
+                    objectName: "linuxSetupLink"
+                    text: linuxHelp.guide?.packaged ? "GitHub Releases" : "Linux README"
+                    link: true
+                    onClicked: Qt.openUrlExternally("https://github.com/liuyishengalan/Neo-Dell-Control/" +
+                               (linuxHelp.guide.packaged ? "releases/tag/" : "blob/") + Qt.application.version +
+                               (linuxHelp.guide.packaged ? "" : "/linux/README.md"))
+                }
+            }
+            Hint {
+                Layout.fillWidth: true
+                visible: !!linuxHelp.guide
+                text: linuxHelp.guide?.locked ? root.words.LinuxRecovery :
+                      linuxHelp.guide?.showInstall ? (linuxHelp.guide.packaged ? root.words.PackageSetup : root.words.SourceSetup) :
+                      root.words.LinuxRetry
+                wrapMode: Text.Wrap
+            }
+            Repeater {
+                model: linuxHelp.steps.length
+                delegate: Rectangle {
+                    id: step
+                    required property int index
+                    readonly property var entry: linuxHelp.steps[index]
+                    Layout.fillWidth: true
+                    implicitHeight: stepRow.implicitHeight + 18
+                    radius: 10
+                    color: root.canvasTone
+                    RowLayout {
+                        id: stepRow
+                        anchors.fill: parent
+                        anchors.margins: 9
+                        spacing: 10
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            Layout.leftMargin: 5
+                            spacing: 4
+                            Txt {
+                                Layout.fillWidth: true
+                                text: step.entry ? root.words[step.entry.label] : ""
+                                font.weight: Font.DemiBold
+                                wrapMode: Text.Wrap
+                            }
+                            TextEdit {
+                                Layout.fillWidth: true
+                                Layout.preferredWidth: 1
+                                readOnly: true
+                                selectByMouse: true
+                                wrapMode: TextEdit.Wrap
+                                textFormat: TextEdit.PlainText
+                                font.family: "monospace"
+                                font.pixelSize: 13
+                                text: step.entry?.command || ""
+                                color: root.muted
+                            }
+                        }
+                        Btn {
+                            objectName: "copyLinux" + step.index
+                            readonly property bool done: !!step.entry && linuxHelp.copied === step.entry.command
+                            glyph: done ? "check" : "copy"
+                            text: done ? root.words.CommandCopied : root.words.CopyCommand
+                            chosen: done
+                            onClicked: {
+                                if (!step.entry) return;
+                                root.backend.copy(step.entry.command);
+                                linuxHelp.copied = step.entry.command;
+                                copiedTimer.restart();
+                            }
+                        }
+                    }
+                }
+            }
+            Hint {
+                visible: !!linuxHelp.guide
+                Layout.fillWidth: true
+                text: root.words.TerminalHint
+                wrapMode: Text.Wrap
+            }
+        }
+    }
+    AppDialog {
+        id: saveDialog
+        objectName: "saveDialog"
+        anchors.centerIn: parent
+        modal: true
+        width: 444
+        title: root.words.SavePreset
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        acceptLabel: root.words.Save
+        readonly property string label: planInput.text.trim()
+        readonly property bool valid: root.ready && !!label && !root.compatible.some(p => p.name === label)
+            && Object.keys(root.draft).length > 0
+        onOpened: {
+            planInput.clear();
+            saveMode.currentIndex = Math.max(0, saveMode.options.indexOf(root.d.profile) + 1);
+            planInput.forceActiveFocus();
+        }
+        Binding {
+            target: saveDialog.standardButton(Dialog.Ok)
+            property: "enabled"
+            value: saveDialog.valid
+            when: saveDialog.visible
+        }
+        contentItem: ColumnLayout {
+            spacing: 12
+            TextField {
+                id: planInput
+                objectName: "planInput"
+                Layout.fillWidth: true
+                maximumLength: 24
+                placeholderText: root.words.PlanName
+                selectByMouse: true
+                validator: RegularExpressionValidator { regularExpression: /[^&\x00-\x1F]*/ }
+            }
+            RowLayout {
+                Txt { text: root.words.ThermalMode }
+                Space {}
+                Choice {
+                    id: saveMode
+                    readonly property var options: root.profiles.filter(m => (root.d.profiles || []).includes(m))
+                    model: [root.words.Unchanged].concat(options.map(m => root.modeNames[root.profiles.indexOf(m)]))
+                }
+            }
+            Hint {
+                text: saveDialog.label && !saveDialog.valid ? root.words.PlanUnavailable : root.words.SaveHint
+                wrapMode: Text.Wrap
+                Layout.fillWidth: true
+            }
+        }
+        onAccepted: if (valid) root.saveNamed(label, saveMode.options[saveMode.currentIndex - 1] || "")
+    }
+    AppDialog {
+        id: removeDialog
+        property var item
+        title: root.words.Delete
+        anchors.centerIn: parent
+        modal: true
+        width: 360
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        contentItem: Txt { textFormat: Text.PlainText; text: removeDialog.item?.name || "" }
+        onAccepted: root.forget(item)
+    }
+    AppDialog {
+        id: autoDialog
+        anchors.centerIn: parent
+        modal: true
+        width: 480
+        title: root.words.PowerSwitch
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        contentItem: Txt {
+            wrapMode: Text.Wrap
+            textFormat: Text.PlainText
+            text: root.words.PluggedIn + "   " + (saved.acPlan || root.words.Unchanged) + "
+" +
+                  root.words.OnBattery + "   " + (saved.dcPlan || root.words.Unchanged) + "
+
+" +
+                  root.words.AutoConfirm
+        }
+        onAccepted: saved.automatic = root.ready && saved.autoLayout === root.layoutKey
+    }
+    AppDialog {
+        id: chargeDialog
+        objectName: "chargeDialog"
+        property int low: 0
+        property int high: 0
+        function review(start, stop) {
+            low = start;
+            high = stop;
+            open();
+        }
+        anchors.centerIn: parent
+        modal: true
+        width: 450
+        title: root.words.ChargeLimit
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        contentItem: Txt {
+            wrapMode: Text.Wrap
+            text: (chargeDialog.high ? root.words.ChargeRangeHint.replace("{0}", chargeDialog.low)
+                  .replace("{1}", chargeDialog.high) : root.words.Standard) + root.words.ConfirmBiosSave
+        }
+        onAccepted: if (!root.running && root.online && !root.unconfirmed && !backend.busy && !root.readingCharge && root.charging.mode)
+            backend.chargeLimit(low, high)
+    }
+    AppDialog {
+        id: armNotice
+        objectName: "armNotice"
+        title: root.words.ArmBetaTitle
+        modal: true
+        anchors.centerIn: parent
+        width: Math.min(460, root.width - 48)
+        standardButtons: Dialog.Ok
+        acceptLabel: root.words.ArmBetaAccept
+        contentItem: Txt {
+            text: root.words.ArmBetaMessage
+            wrapMode: Text.Wrap
+            elide: Text.ElideNone
+        }
+        // Defer a tray launch until the first real window presentation.
+        property bool shown: false
+        function present() {
+            if (!shown && root.armBeta && root.visible && root.visibility !== Window.Minimized) {
+                shown = true;
+                open();
+            }
+        }
+        Component.onCompleted: Qt.callLater(present)
+        Connections {
+            target: root
+            function onVisibilityChanged() { Qt.callLater(armNotice.present); }
+        }
+    }
+    AppDialog {
+        id: startupDialog
+        objectName: "startupDialog"
+        title: root.words.StartInTray
+        modal: true
+        anchors.centerIn: parent
+        width: 480
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        contentItem: Txt {
+            text: root.words.StartupConfirm + "\n\n" + (root.windows ? backend.startupPath : "")
+            wrapMode: Text.Wrap
+            elide: Text.ElideNone
+        }
+        onAccepted: if (root.windows) backend.startup("on")
     }
     AppDialog {
         id: exitWarning
@@ -2447,6 +3258,7 @@ ApplicationWindow {
     AppDialog {
         id: confirm
         acceptLabel: root.running ? root.words.Apply : root.words.Start
+        property var preset: null
         property bool updateOnly: false
         property string reviewedLayout: ""
         readonly property bool valid: root.ready && reviewedLayout === root.layoutKey && updateOnly === root.running
@@ -2471,12 +3283,8 @@ ApplicationWindow {
             }
         }
         onAccepted: if (confirm.valid && !root.backend.busy) {
-            root.awaitingControlResult = true;
-            root.pendingRecovery = true;
-            if (root.running)
-                backend.apply(root.submitted);
-            else
-                backend.start(root.submitted);
+            if (preset) root.loadNamed(preset);
+            root.execute(root.submitted, root.reviewProfile);
         }
     }
     AppDialog {

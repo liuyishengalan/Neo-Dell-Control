@@ -36,6 +36,14 @@ class Firmware:
 
 
 class MonitorTests(unittest.TestCase):
+    def test_arm_cpu_without_model_name(self):
+        with patch.object(ctl.os, "uname") as uname, patch.object(ctl, "read") as read:
+            uname.return_value.machine = "aarch64"
+            read.return_value = None
+            self.assertEqual(ctl.machine()["cpu"], "ARM64")
+            read.side_effect = lambda path: "Test SoC" if path.name == "machine" else None
+            self.assertEqual(ctl.machine()["cpu"], "Test SoC")
+
     def test_watch_uses_live_readings_and_ddv_fallback(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(
             ctl, "SYS", Path(tmp)

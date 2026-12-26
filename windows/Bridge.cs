@@ -23,6 +23,10 @@ sealed class Bridge : IDisposable {
     static readonly string[] profiles = {"balanced", "cool", "quiet", "performance"};
     static readonly JavaScriptSerializer json = new JavaScriptSerializer();
     readonly Stopwatch clock = Stopwatch.StartNew();
+    readonly Charge charge = new Charge();
+    Task<Map> chargeJob;
+    bool writingCharge;
+    int lastSource = -1;
     readonly Map machine = new Map();
     readonly Power power = new Power();
 #if !CHECK
@@ -61,7 +65,8 @@ sealed class Bridge : IDisposable {
 
     public static int Main(string[] args) {
         try {
-            if (args.Length > 0) {
+            bool recovery = args.Length == 1 && args[0] == "--recovery";
+            if (args.Length > 0 && !recovery) {
                 if (args[0] != "--guard-v2" || !Console.IsInputRedirected || !Console.IsOutputRedirected)
                     return 4;
                 // Process.StandardInput can prefix the first heartbeat with a BOM.
@@ -72,7 +77,7 @@ sealed class Bridge : IDisposable {
             if (!Console.IsInputRedirected || !Console.IsOutputRedirected) return 4;
             using (var reader = new StreamReader(StandardPipe(FileAccess.Read), Encoding.UTF8))
             using (var writer = new StreamWriter(StandardPipe(FileAccess.Write), new UTF8Encoding(false)) {AutoFlush = true})
-            using (var bridge = new Bridge()) {
+            using (var bridge = new Bridge {restoreFailed = recovery}) {
                 string input;
                 while ((input = reader.ReadLine()) != null) {
                     if (input.Length > 65536) return 4;
@@ -284,14 +289,29 @@ sealed class Bridge : IDisposable {
             return;
         }
         nextPoll = now + 1800;
+        int source = AdapterPower.Source();
+        if (source != lastSource) {
+            lastSource = source;
+            nextAdapter = 0;
+            adapter = 0;
+        }
         if (guard == null) {
             try {
 #if !CHECK
+                // WMI may still be starting at sign-in or just after resume.
+                if (String.IsNullOrEmpty(Wmi.Maker))
+                    Wmi.Maker = Wmi.Read("Win32_ComputerSystem", "Manufacturer");
+                if (String.IsNullOrEmpty(Wmi.Model))
+                    Wmi.Model = Wmi.Read("Win32_ComputerSystem", "Model");
+                if (String.IsNullOrEmpty(Wmi.Version))
+                    Wmi.Version = Wmi.Read("Win32_BIOS", "SMBIOSBIOSVersion");
                 if (!Wmi.Admin || !Wmi.Target) throw new IOException(L.Get("WriteUnsupported"));
 #endif
                 if (port == null) port = new Port();
                 readings = port.Sample();
-                if (now >= nextProfile) {
+                // Avoid a synchronous query to the same BIOS attribute provider
+                // while it is processing a charge operation.
+                if (now >= nextProfile && chargeJob == null) {
                     nextProfile = now + 30000;
 #if CHECK
                     profile = "balanced";
@@ -301,8 +321,8 @@ sealed class Bridge : IDisposable {
 #endif
                 }
                 if (now >= nextAdapter) {
-                    nextAdapter = now + 10000;
                     adapter = port.ReadAdapter().Watts;
+                    nextAdapter = now + (source == 1 && adapter == 0 ? 2000 : 10000);
                 }
             } catch (Exception ex) {
                 if (port != null) port.Dispose();
@@ -326,6 +346,7 @@ sealed class Bridge : IDisposable {
         };
 #if !CHECK
         PowerSample(temps);
+        if (source >= 0) sample["ac_online"] = source == 1;
         if (now < 4000 && (energy.Initializing || graphics.Initializing))
             nextPoll = Math.Min(nextPoll, now + 800);
 #endif
@@ -409,36 +430,60 @@ sealed class Bridge : IDisposable {
         Drain(false, true);
     }
 
-    void IdleCommand(int mode) {
+    Map WithIdleGate(Func<Map> command) {
+#if CHECK
+        using (var gate = new Mutex(false, @"Local\Dell_Control_SimulatedSession_v1")) {
+#else
         using (var gate = new Mutex(false, @"Global\Dell_Control_FanSession_v1")) {
+#endif
             try {
                 if (!gate.WaitOne(0)) throw new IOException("Another fan session is active.");
             } catch (AbandonedMutexException) { }
-            try {
-                if (mode < 0) {
-                    restoreFailed = true;
-                    if (!port.Restore()) throw new IOException(L.Get("RestoreUnconfirmed"));
-                    restoreFailed = false;
-                    failure = "";
-                } else {
-                    port.ChangeProfile(mode);
-                    profile = profiles[mode];
-                }
-            } finally { gate.ReleaseMutex(); }
+            try { return command(); } finally { gate.ReleaseMutex(); }
         }
+    }
+
+    void IdleCommand(int mode) {
+        WithIdleGate(() => {
+            if (mode < 0) {
+                restoreFailed = true;
+                if (!port.Restore()) throw new IOException(L.Get("RestoreUnconfirmed"));
+                restoreFailed = false;
+                failure = "";
+            } else {
+                port.ChangeProfile(mode);
+                profile = profiles[mode];
+            }
+            return null;
+        });
     }
 
     Map Dispatch(string method, Map plan) {
         // A suspended UI may return after the guard has already restored BIOS
         // control. Consume every buffered line, including EOF, before replying.
         Drain(false, guard != null && guard.HasExited);
+        if (writingCharge && method != "State" && method != "Diagnostics" && method != "ServiceTag")
+            throw new IOException(L.Get("InvalidSettings"));
         if (method == "State") {
             if (guard != null) {
                 if (clock.ElapsedMilliseconds - lastFrame > 7500) Stop();
                 else if (!guard.HasExited) guard.StandardInput.WriteLine("beat");
             }
             Poll();
+        } else if (method == "Charge") {
+            if (guard != null || restoreFailed || chargeJob != null)
+                throw new IOException(L.Get("InvalidSettings"));
+            int low = (int)plan["start"], high = (int)plan["stop"];
+            bool query = low == -1 && high == -1;
+            // Only read-only discovery can overlap fan commands. All writes
+            // hold the same cross-process gate as the fan guard, on one thread.
+            chargeJob = Task.Run(() => query ? charge.Request(low, high) :
+                WithIdleGate(() => charge.Request(low, high)));
+            writingCharge = !query;
+            return new Map {{"status", "pending"}};
         } else if (method == "ServiceTag") {
+            if (String.IsNullOrEmpty(Wmi.Tag))
+                Wmi.Tag = Wmi.Read("Win32_BIOS", "SerialNumber").ToUpperInvariant();
             if (!Wmi.Target || !System.Text.RegularExpressions.Regex.IsMatch(Wmi.Tag, "^[A-Z0-9]{7}$"))
                 throw new IOException(L.Get("TagUnavailable"));
             return new Map {{"tag", Wmi.Tag}};
@@ -489,10 +534,25 @@ sealed class Bridge : IDisposable {
             state["fixed_max"] = active["full"];
         if (guard == null && readings != null) state["passive"] = Fans(readings, null);
         if (adapter > 0) state["adapter_W"] = adapter;
+        // Keep the pipe ordered. Only the main thread publishes a completed
+        // operation, exactly once, without holding up samples or heartbeats.
+        if (method == "State" && chargeJob != null && chargeJob.IsCompleted) {
+            try { state["charge"] = chargeJob.GetAwaiter().GetResult(); }
+            catch (Exception ex) {
+                state["charge"] = new Map {{"status", "failed"}, {"error", ex.Message}};
+            }
+            chargeJob = null;
+            writingCharge = false;
+        }
         return state;
     }
     public void Dispose() {
-        try { Stop(); } finally {
+        try {
+            Stop();
+            if (writingCharge) {
+                try { chargeJob.GetAwaiter().GetResult(); } catch { }
+            }
+        } finally {
             if (port != null) port.Dispose();
 #if !CHECK
             graphics.OnStopped(() => { if (gpu != null) gpu.Dispose(); });

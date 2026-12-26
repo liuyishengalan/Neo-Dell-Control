@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* Dell LegacyDiags, x86. One open file owns the whole fan session. */
+/* Dell LegacyDiags via ACPI WMI. One open file owns the whole fan session. */
 #include <linux/acpi.h>
 #include <linux/capability.h>
 #include <linux/delay.h>

@@ -1,0 +1,36 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+  <Package Name="Dell Control" Manufacturer="Yisheng Liu" Version="$(var.Version)"
+           UpgradeCode="E1F85DD3-4832-4A86-970E-3556A365EE43" Language="1033" Scope="perMachine" InstallerVersion="500">
+    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of Dell Control is installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="mszip" />
+    <Property Id="MSIRESTARTMANAGERCONTROL" Value="DisableShutdown" />
+    <Property Id="ARPPRODUCTICON" Value="Control.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/liuyishengalan/Neo-Dell-Control" />
+    <Property Id="OLDINNO">
+      <RegistrySearch Id="InnoSetup" Root="HKLM" Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\{4E03C12E-74A2-4A3F-9E92-A94D04A9EE07}_is1"
+                      Name="UninstallString" Type="raw" Bitness="always64" />
+    </Property>
+    <Launch Condition="Installed OR NOT OLDINNO" Message="Uninstall the EXE edition of Dell Control before installing the MSI edition." />
+    <Property Id="OSBUILD">
+      <RegistrySearch Id="WindowsBuild" Root="HKLM" Key="SOFTWARE\Microsoft\Windows NT\CurrentVersion"
+                      Name="CurrentBuildNumber" Type="raw" Bitness="always64" />
+    </Property>
+    <?if $(sys.BUILDARCH) = arm64 ?>
+      <Launch Condition="Installed OR (VersionNT64 AND OSBUILD &gt;= 22000)" Message="Dell Control ARM64 Beta requires Windows 11 or later." />
+    <?else?>
+      <Launch Condition="Installed OR (VersionNT64 AND OSBUILD &gt;= 17763)" Message="Dell Control requires Windows 10 version 1809 or later." />
+    <?endif?>
+    <Icon Id="Control.ico" SourceFile="$(var.Icon)" />
+    <ui:WixUI Id="WixUI_Minimal" />
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.License)" />
+    <StandardDirectory Id="ProgramMenuFolder" />
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="Dell Control">
+        <?include payload.wxi ?>
+      </Directory>
+    </StandardDirectory>
+    <Feature Id="Complete" Title="Dell Control" Level="1">
+      <ComponentGroupRef Id="Payload" />
+    </Feature>
+  </Package>
+</Wix>

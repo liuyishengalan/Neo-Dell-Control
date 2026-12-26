@@ -1,6 +1,6 @@
 # Dell Control - Cross-Platform Control Panel for Windows and Linux
 
-Dell Control is an independent Windows desktop app for monitoring and adjusting cooling on compatible Dell laptops. It shows measured fan speeds alongside your targets, so you can see how the firmware responds as temperatures change.
+Dell Control is an independent Qt desktop app for monitoring and adjusting cooling on compatible Dell laptops running Windows or Linux. It shows measured fan speeds alongside your targets, so you can see how the firmware responds as temperatures change.
 
 ![Dell Pro Max 16 Plus overview with CPU and GPU readings, battery health, three fan speeds and the active thermal profile](docs/DellControlProMax16Plus.png)
 
@@ -9,7 +9,15 @@ Dell Control is an independent Windows desktop app for monitoring and adjusting 
 - **Monitor temperatures and power.** Track CPU and GPU readings, fan speeds, battery health and charge or discharge power. The adapter value is its detected wattage rating. A dash indicates an unavailable reading.
 - **Tune each fan.** Choose a firmware level or, on supported configurations, set a target RPM. Edit a seven-point curve by dragging its points or using the arrow keys. Curves follow the hottest detected Dell temperature channel and use 3 °C of cooling hysteresis.
 - **Adjust a running session.** Apply new targets or change the timer without stopping control. Dell thermal profiles are separate and persist in the BIOS.
-- **Work in the background.** Check readings from the system tray and optionally receive a Windows notification when a temperature stays above your threshold.
+- **Work in the background.** Check readings from the system tray and optionally receive a Windows notification when a temperature stays above your threshold. On Windows, enable **Start in tray at sign-in** in **Device & support** to start monitoring in the background. [Sign-in and sleep settings](windows/README.md#sign-in-and-sleep)
+
+## Profiles and power changes
+
+1. Set fan targets or curves in **Fan control**. Open **Profiles** to save the settings, including the timer. Choose a thermal mode or keep the current mode. A profile is available only for the same model, BIOS version and fan tables.
+2. Load a profile to edit it, or apply it to start or update a session. The tray menu applies saved profiles and thermal modes directly. If a thermal mode succeeds and a fan command fails, the new thermal mode can remain in effect.
+3. Choose a profile for each power source and enable automatic switching. Signing in or reconnecting the monitor sets the initial power source without starting a fan session. A later power change can start or replace a session without another prompt. Changing an assignment turns off switching until you confirm again.
+
+**Profiles** also controls the adapter wattage badge on the tray icon and charger notifications. Charger notifications show the wattage reported by firmware when available. On supported Windows devices, [set charging thresholds](windows/README.md#battery-charging) in **Power & battery**.
 
 The app follows the Windows theme and display language. Use the **☰** menu to switch between English, French, Spanish, Simplified Chinese and Traditional Chinese. Other system languages default to English.
 
@@ -25,9 +33,26 @@ Select a screenshot to view it at full size.
 
 ## Getting started
 
-You need 64-bit Windows, .NET Framework 4.8 and administrator access. The optional Dell Support lookup also requires the Microsoft Edge WebView2 Runtime. Local monitoring works offline and installs no additional driver.
+Choose your platform under [Releases](https://github.com/liuyishengalan/Neo-Dell-Control/releases). The following names illustrate version 1.2.3, packaging revision 1.
 
-1. Extract the entire **Dell-Control-Windows-x64.zip** archive. Keep the **Support** folder next to **Dell Control.exe**.
+**ARM64 beta** is available as a [Windows cross-build](windows/README.md#arm64-beta) or a [native Linux build](linux/README.md#arm64-beta). The desktop displays a beta notice once per launch when the window first appears. Firmware support varies by model. On XPS 16 DX16263 BIOS 1.4.1, offline analysis found no nominal fan table and no forwarding of target RPM values. Expect monitoring only on this firmware. Physical ARM hardware has not been verified.
+
+| Platform | Desktop download |
+| --- | --- |
+| Windows x64 | `dell-control-1.2.3-1-windows-x86_64.msi` or `dell-control-1.2.3-1-windows-x86_64.zip` |
+| Windows ARM64 (beta) | `dell-control-1.2.3-1-windows-aarch64.msi` or `dell-control-1.2.3-1-windows-aarch64.zip` |
+| Arch Linux | `dell-control-1.2.3-1-x86_64.pkg.tar.zst` |
+| Debian 13 | `dell-control_1.2.3-1.deb13_amd64.deb` |
+| Ubuntu 26.04 | `dell-control_1.2.3-1.ubuntu26.04_amd64.deb` |
+| Fedora 44 | `dell-control-1.2.3-1.fc44.x86_64.rpm` |
+
+On Linux, install the desktop package for monitoring. Manual fan control also requires the matching `dell-control-dkms` package or a compatible module already loaded. [Linux installation and service setup](linux/README.md#install-release-packages). Each release includes `SHA256SUMS.txt` for verifying the downloads.
+
+### Windows
+
+The x64 edition requires Windows 10 version 1809 or later and .NET Framework 4.8. The ARM64 beta requires Windows 11 and .NET Framework 4.8.1. Both require administrator access. The optional Dell Support lookup also requires the Microsoft Edge WebView2 Runtime. Local monitoring works offline and installs no additional driver.
+
+1. Run the [MSI installer](windows/README.md#windows-installer) for your architecture, or extract the portable ZIP and keep the **Support** folder next to **Dell Control.exe**.
 2. Launch **Dell Control.exe** and approve the Windows elevation prompt. Startup leaves fan control with the BIOS.
 3. Check the readings in **Overview**. Before starting manual control, exit other fan control utilities.
 4. Open **Fan control**, select **Manual** or **Fan curve**, and review all fans. For a first run, enable **Timer** and choose **30 s**. Select **Start** and confirm. Leaving the timer unchecked runs the session continuously.
@@ -55,11 +80,17 @@ If a command is rejected, Dell Control ends the session and attempts to return c
 
 ## Device information and privacy
 
+By default the desktop app checks the latest public GitHub Release daily. The request includes no Service Tag, profile or sensor data. In **Device & support → About Dell Control**, select **Check for updates** at any time. Clear **Check for updates daily** to disable scheduled checks. New versions open on GitHub for manual download. Release builds use the Git tag (for example, `v1.1.2`) as the app version.
+
 Dell Control hides the last four characters of the Service Tag by default. Click the tag to reveal it. The copy button copies the complete value.
 
 **Device & support → Sync with Dell** sends the Service Tag to Dell Support to look up the model, product image and warranty. The app updates the warranty only when it can verify an explicit expiration date. Results are stored under `%LOCALAPPDATA%\DellControl\Devices`. Sync is optional.
 
 ## Building from source
+
+See the [Windows Qt build](windows/README.md#build-and-test) and [Linux Qt build](linux/README.md#run-the-desktop-application) instructions for the current desktop app. Pushing a new `vMAJOR.MINOR.PATCH` tag builds and tests all targets before publishing the release. Branch builds and manual workflow runs produce test artifacts only.
+
+### Legacy Windows WPF build
 
 Run these commands in PowerShell from the project directory. The build uses the 64-bit .NET Framework C# compiler and the WebView2 libraries in `Support`. Exit any running copy before replacing its executable.
 

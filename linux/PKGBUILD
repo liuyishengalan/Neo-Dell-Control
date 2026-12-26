@@ -1,8 +1,8 @@
 pkgbase=dell-control
 pkgname=(dell-control dell-control-dkms)
-pkgver=0.4.6
-pkgrel=13
-arch=(x86_64)
+pkgver=1.1.2
+pkgrel=1
+arch=(x86_64 aarch64)
 license=(GPL-3.0-only)
 makedepends=(cmake qt6-declarative qt6-webengine)
 build() {

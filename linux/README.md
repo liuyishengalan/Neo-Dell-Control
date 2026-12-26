@@ -1,6 +1,12 @@
 # Dell Control for Linux
 
-This tool supports x86-64 Linux laptops with the Dell LegacyDiags WMI interface. The desktop application uses C++17, Qt 6 Quick, QML and Qt D-Bus. Direct CLI commands use the Python 3 standard library. Background sessions use python-dbus and PyGObject. Monitoring and thermal profiles use native Linux interfaces. Fan control requires the experimental kernel module in this directory.
+This tool supports x86-64 Linux laptops and experimental AArch64 builds with the Dell LegacyDiags WMI interface. The desktop application uses C++17, Qt 6 Quick, QML and Qt D-Bus. Direct CLI commands use the Python 3 standard library. Background sessions use python-dbus and PyGObject. Monitoring and thermal profiles use native Linux interfaces. Fan control requires the experimental kernel module in this directory.
+
+## ARM64 beta
+
+Build on an AArch64 Linux host using the desktop instructions below. Native package builds use `arm64` for Debian and Ubuntu, and `aarch64` for Fedora and Arch. The package scripts require the corresponding distribution and its native Qt dependencies. The regular release workflow still publishes x86-64 packages.
+
+The desktop reports beta status when first shown. Monitoring depends on available kernel sensors. The optional DKMS module additionally requires kernel support for ACPI WMI and the firmware transport. On systems without a verified nominal fan table, leave control with the BIOS.
 
 ## Run the desktop application
 
@@ -11,34 +17,68 @@ make gui
 ./build/dell-control-gui
 ```
 
-Run the GUI as your normal user. Keep the CLI and its Python modules together. The GUI starts the read-only CLI monitor as a child process and samples every two seconds. Charts show 60 samples. During control, the service provides fresh fan and temperature readings about once per second. Use Ctrl+1 through Ctrl+5 to switch pages. The menu offers languages and an animation toggle. Without the service you can monitor hardware and preview RPM curves using the driver's advertised range.
+Run the GUI as your normal user. Keep the CLI and its Python modules together. The GUI starts the read-only CLI monitor as a child process and samples every two seconds. Charts show 60 samples. During control, the service provides fresh fan and temperature readings about once per second. Use Ctrl+1 through Ctrl+6 to switch pages. The menu offers languages and an animation toggle. Without the service you can monitor hardware and preview RPM curves using the driver's advertised range.
 
-## Install on Arch Linux
+## Connection help
 
-The local PKGBUILD uses this checkout. Run `makepkg -s` as your ordinary user to build both packages. If you already have the packages, start at the install command. End any active fan session before upgrading. Restarting the service loads the new D-Bus methods.
+When the fan device or service is unavailable, open **Connection help** in the status bar or on the **Fan control** page. The guide checks the module, the device node and the D-Bus service separately. It offers matching package commands for the releases below and source build steps for other distributions. Run source commands from the `linux/` directory of a trusted checkout.
+
+Use **Copy** beside a command, paste it into a terminal with Ctrl+Shift+V and review it before pressing Enter. Dell Control never executes these commands. The list updates as the connection recovers. During fan control or while BIOS recovery is unconfirmed, the guide offers diagnostic commands only.
+
+## Install release packages
+
+Download the desktop package for your distribution from [Releases](https://github.com/liuyishengalan/Neo-Dell-Control/releases). For manual control, also download the matching `dell-control-dkms` package and install the development files for your running kernel. On Debian and Ubuntu these are usually `linux-headers-$(uname -r)`, on Fedora `kernel-devel-$(uname -r)`. On Arch choose the headers that match your kernel. End any active fan session before updating.
+
+Run commands from the download folder. Replace the sample version and revision with those you downloaded. The second command in each pair installs the optional driver. Skip it for monitoring only.
+
+### Debian 13
 
 ```sh
-sudo pacman -U ./dell-control-0.4.6-13-x86_64.pkg.tar.zst
+sudo apt install ./dell-control_1.2.3-1.deb13_amd64.deb
+sudo apt install ./dell-control-dkms_1.2.3-1.deb13_amd64.deb
+```
+
+### Ubuntu 26.04
+
+```sh
+sudo apt install ./dell-control_1.2.3-1.ubuntu26.04_amd64.deb
+sudo apt install ./dell-control-dkms_1.2.3-1.ubuntu26.04_amd64.deb
+```
+
+### Fedora 44
+
+```sh
+sudo dnf install ./dell-control-1.2.3-1.fc44.x86_64.rpm
+sudo dnf install ./dell-control-dkms-1.2.3-1.fc44.x86_64.rpm
+```
+
+### Arch Linux
+
+To build both packages locally, run `makepkg -s` as your normal user in the `linux/` directory. To use downloaded packages, run the install commands directly.
+
+```sh
+sudo pacman -U ./dell-control-1.2.3-1-x86_64.pkg.tar.zst
+sudo pacman -U ./dell-control-dkms-1.2.3-1-x86_64.pkg.tar.zst
+```
+
+### Start the service
+
+For fan control, load the module and start the service. If the module is already loaded, a reboot may be needed to activate a newly built version. To start the service at boot, run `sudo systemctl enable dell-control.service`. This does not start a fan session.
+
+```sh
+sudo modprobe dell_fan
 sudo systemctl daemon-reload
-sudo systemctl enable dell-control.service
 sudo systemctl restart dell-control.service
 dell-control-gui
 ```
 
-Fan control requires the module. If `/dev/dell-fan` already exists, use that loaded module for this boot. For DKMS, install the headers for the running kernel first, then run the following commands.
-
-```sh
-sudo pacman -U ./dell-control-dkms-0.4.6-13-x86_64.pkg.tar.zst
-sudo modprobe dell_fan
-```
-
-DKMS rebuilds for supported kernels with matching headers. Load the module again after reboot if needed. The packages do not enable automatic fan takeover at boot.
+Run the GUI as your regular desktop user. For monitoring only, launch `dell-control-gui` directly. If the connection is unavailable, open **Connection help** for diagnostic commands.
 
 ## Control fans in the GUI
 
 1. Open **Fan control**. With service version 4 or newer and the module loaded, the GUI automatically reads the fan levels once. Use **Read firmware levels** in the menu to retry. The probe initializes the draft with the highest reported levels. Reading the levels does not change any targets. Review every fan before starting. If firmware rejects level 3, the dialog identifies the fan. In **Manual**, select **Custom** for that fan and drag the slider to choose an RPM.
 2. In **Manual**, choose **Levels** or **Custom** independently for each fan. **Levels** shows firmware buttons and the rated speed. **Hold** keeps the initial level during takeover. **Custom** shows the RPM slider and input field when at least two positive levels are available. Switching back restores the previous value for that mode, including an explicit 0 RPM. Only the visible mode is submitted. **Fan curve** stores a separate seven-point curve for each fan. Select and drag a node or use the arrow keys. The orange marker shows the measured speed on the RPM chart.
-3. Leave **Timer** enabled for the first run. Unchecking it enables continuous control. **Max RPM** requests each fan’s highest nominal RPM for 30 seconds, independent of the current plan and timer. It requires RPM support on every fan. A firmware refusal ends the session. Use the menu to save or load a preset for this firmware layout.
+3. Leave **Timer** enabled for the first run. Unchecking it enables continuous control. **Max RPM** requests each fan’s highest nominal RPM for 30 seconds, independent of the current plan and timer. It requires RPM support on every fan. A firmware refusal ends the session. Use **Profiles** to save and load presets for this firmware layout, pair them with platform modes, and opt into switching when the power source changes. Polkit authorization still applies.
 4. Select **Start**, review the targets and confirm. **Apply** updates the plan and restarts the timer only if the duration changes. **BIOS auto** requests automatic control. The four thermal profile buttons act independently of the fan plan.
 5. Closing the window hides it when a system tray is available. **Exit** requests BIOS control during an active session. Without a tray, closing the window exits. The service ends a GUI session on disconnect or after a 7.5-second heartbeat gap. A timed CLI background session can continue after the CLI exits.
 

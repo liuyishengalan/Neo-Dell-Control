@@ -31,9 +31,9 @@ public:
       return;
 
     theme = window;
-    open->setData(QChar(0xE8A7));
-    restore->setData(QChar(0xE777));
-    exit->setData(QChar(0xE7E8));
+    if (open) open->setData(QChar(0xE8A7));
+    if (restore) restore->setData(QChar(0xE777));
+    if (exit) exit->setData(QChar(0xE7E8));
     setWindowFlag(Qt::FramelessWindowHint);
     setWindowFlag(Qt::NoDropShadowWindowHint);
     setAttribute(Qt::WA_TranslucentBackground);
@@ -43,7 +43,7 @@ public:
     setFont(label);
     setMinimumWidth(160);
     setStyleSheet("QMenu { padding: 4px; border: none; background: transparent; }"
-                  "QMenu::item { padding: 6px 12px 6px 31px; }"
+                  "QMenu::item { padding: 6px 19px 6px 31px; }"
                   "QMenu::separator { height: 7px; }");
     connect(QGuiApplication::styleHints(), &QStyleHints::colorSchemeChanged,
             this, [this] { update(); }, Qt::QueuedConnection);
@@ -90,6 +90,8 @@ protected:
       p.setFont(symbols);
       p.drawText(QRect(row.left(), row.top(), 30, row.height()),
                  Qt::AlignCenter, action->data().toString());
+      if (action->menu())
+        p.drawText(row.adjusted(0, 0, -7, 0), Qt::AlignRight | Qt::AlignVCenter, QChar(0xE76C));
       p.setFont(font());
       if (!selected && action->isEnabled())
         p.setPen(color("ink"));

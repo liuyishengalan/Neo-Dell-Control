@@ -7,6 +7,7 @@
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QProcess>
+#include <QSysInfo>
 
 bool Transport::usesWebView2() { return false; }
 
@@ -27,6 +28,29 @@ bool Transport::claimWindow(QObject *window) {
 
 class LinuxTransport final : public Transport {
   QProcess monitor;
+  static QString packageTarget() {
+    const auto id = QSysInfo::productType();
+    const auto version = QSysInfo::productVersion();
+    if (id == "arch" || QFileInfo::exists("/etc/arch-release"))
+      return "arch";
+    if (id == "debian" && version.section('.', 0, 0) == "13")
+      return "deb13";
+    if (id == "ubuntu" && version == "26.04")
+      return "ubuntu26.04";
+    if (id == "fedora" && version == "44")
+      return "fc44";
+    return {};
+  }
+  const QString target = packageTarget();
+
+  QVariantMap setupInfo() const {
+    return {{"target", target}, {"pkgrel", DELL_PKGREL},
+            {"cpu", QSysInfo::buildCpuArchitecture()},
+            {"loaded", QFileInfo::exists("/sys/module/dell_fan")},
+            {"unit", QFileInfo::exists("/usr/lib/systemd/system/dell-control.service") ||
+                     QFileInfo::exists("/etc/systemd/system/dell-control.service") ||
+                     QFileInfo::exists("/lib/systemd/system/dell-control.service")}};
+  }
 
 public:
   void start() override {
@@ -34,8 +58,10 @@ public:
       while (monitor.canReadLine()) {
         auto data =
             QJsonDocument::fromJson(monitor.readLine()).toVariant().toMap();
-        if (!data.isEmpty())
+        if (!data.isEmpty()) {
+          data["linux_setup"] = setupInfo();
           emit sample(data);
+        }
       }
     });
     connect(&monitor, &QProcess::errorOccurred, this,
