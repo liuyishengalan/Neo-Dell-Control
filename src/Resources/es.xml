@@ -446,7 +446,7 @@ ID del adaptador   </text>
   <text id="ChargeLimit">Umbrales de carga</text>
   <text id="ChargeFailed">Ajustes sin verificar. Revisa la BIOS.</text>
   <text id="ChargeIdle">Restaura el control BIOS para ajustar la carga.</text>
-  <text id="ChargeUnavailable">Umbrales no disponibles con la configuración actual de la BIOS.</text>
+  <text id="ChargeUnavailable">Los ajustes actuales del BIOS no permiten cambiar la carga.</text>
   <text id="StartCharge">Iniciar bajo</text>
   <text id="StopCharge">Parar al</text>
   <text id="ChargeRangeHint">Iniciar la carga por debajo del {0}% y detenerla al {1}%</text>
@@ -508,4 +508,28 @@ ID del adaptador   </text>
   <text id="UpdateBlocked">Compruebe el control de los ventiladores por el BIOS y espere a que finalicen las operaciones.</text>
   <text id="ConfirmUpdate">¿Devolver el control de los ventiladores al BIOS, instalar {0} y reiniciar Dell Control?</text>
   <text id="ServiceUpdateWarning">Actualización instalada. Reinicie dell-control.service o el sistema para cargar el nuevo servicio.</text>
+  <text id="BatteryHistory">Historial de salud</text>
+  <text id="BatteryRuntime">Autonomía estimada</text>
+  <text id="RuntimeHours">{0} h {1} min</text>
+  <text id="RuntimeMinutes">{0} min</text>
+  <text id="EstimatingRuntime">Calculando…</text>
+  <text id="RuntimeHint">Según el consumo de los últimos dos minutos.</text>
+  <text id="BatteryFull">Carga completa</text>
+  <text id="BatteryUnavailable">Sin datos de batería</text>
+  <text id="HealthRecorded">La capacidad de carga completa se guarda localmente una vez al día durante un año como máximo.</text>
+  <text id="FirstHealthEntry">Primera lectura guardada. La curva aparecerá el próximo día de uso.</text>
+  <text id="HistoryPeriod">{0} días</text>
+  <text id="CapacityChange">Cambio de capacidad</text>
+  <text id="ChargingMode">Modo de carga</text>
+  <text id="ActiveCharge">Activo</text>
+  <text id="ChargeDaily">Diario</text>
+  <text id="ChargeDesk">Enchufado</text>
+  <text id="ChargeTravel">Viaje</text>
+  <text id="ChargeExpress">Carga rápida</text>
+  <text id="ChargeAdaptive">Adaptativo</text>
+  <text id="ExpressReview">Activar Dell ExpressCharge y suspender los umbrales personalizados</text>
+  <text id="StandardReview">Usar carga estándar hasta el 100 %</text>
+  <text id="ChargeCustomize">Ajustar umbrales</text>
+  <text id="BIOSChargeMode">Modo de carga del BIOS</text>
+  <text id="ChargeStatusSaved">Verificado en BIOS</text>
 </resources>

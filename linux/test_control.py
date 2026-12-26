@@ -464,6 +464,40 @@ class Tests(unittest.TestCase):
             self.assertEqual(row["power_W"], -12)
             self.assertEqual(row["health_pct"], 100)
 
+    def test_power_sources(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            supply = Path(tmp)
+            self.assertIsNone(ctl.external_power(supply))
+            for name, kind, online in (("ACAD", "Mains", 0), ("usb-port", "USB_C", 1)):
+                path = supply / name
+                path.mkdir()
+                (path / "type").write_text(kind)
+                (path / "online").write_text(str(online))
+                self.assertEqual(ctl.external_power(supply), online)
+            (supply / "usb-port/scope").write_text("Device")
+            self.assertEqual(ctl.external_power(supply), 0)
+            (supply / "ACAD/online").write_text("1")
+            self.assertEqual(ctl.external_power(supply), 1)
+
+    def test_charge_units_and_cycle_count(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            for k, v in dict(
+                status="Discharging", cycle_count=37, serial_number="test-battery",
+                voltage_now=12000000, voltage_min_design=11000000, current_now=-1200000,
+                charge_now=2500000, charge_full=4000000, charge_full_design=5000000
+            ).items():
+                (path / k).write_text(str(v))
+            data = ctl.battery(path)
+            self.assertEqual((data["full_design_Wh"], data["full_Wh"], data["now_Wh"]),
+                             (55, 44, 27.5))
+            self.assertEqual((data["power_W"], data["cycles"], data["health_pct"]), (-14.4, 37, 80))
+            self.assertNotIn("test-battery", str(data))
+            (path / "serial_number").write_text("replacement")
+            (path / "cycle_count").write_text("-1")
+            self.assertNotEqual(data["pack_id"], ctl.battery(path)["pack_id"])
+            self.assertIsNone(ctl.battery(path)["cycles"])
+
 
 class ChargeTests(unittest.TestCase):
     def setUp(self):
@@ -486,7 +520,8 @@ class ChargeTests(unittest.TestCase):
         self.assertEqual(path, self.path)
         self.writes.append((key, value))
         if key == "mode":
-            value = "[Standard] Custom" if value == "Standard" else "Standard [Custom]"
+            mode = (path / ctl.CHARGE_FILES[key]).read_text().split()
+            value = " ".join(f"[{value}]" if m.strip("[]") == value else m.strip("[]") for m in mode)
         self.set_value(key, value)
         self.assertEqual(ctl.charge_state(path)["status"], "ready")
 
@@ -504,6 +539,25 @@ class ChargeTests(unittest.TestCase):
         self.assertEqual(ctl.charge_limit(60, 80)["mode"], "Custom")
         self.assertEqual(self.writes, [("mode", "Standard"), ("start", 60),
                                        ("stop", 80), ("mode", "Custom")])
+
+    def test_fast_requires_explicit_support(self):
+        vendor = ctl.SYS / "class/dmi/id/sys_vendor"
+        vendor.parent.mkdir(parents=True)
+        self.set_value("mode", "[Standard] Custom Fast")
+        self.assertFalse(ctl.charge_limit(-1, -1)["express"])
+        with self.assertRaises(ValueError):
+            ctl.charge_limit(-2, -2)
+        self.assertEqual(self.writes, [])
+        vendor.write_text("Dell Inc.")
+        self.assertTrue(ctl.charge_limit(-1, -1)["express"])
+        self.assertEqual(ctl.charge_limit(-2, -2)["mode"], "Fast")
+        self.assertEqual(ctl.charge_limit(0, 0)["mode"], "Standard")
+        self.assertEqual(self.writes, [("mode", "Fast"), ("mode", "Standard")])
+        (self.path / ctl.CHARGE_FILES["start"]).unlink()
+        self.assertFalse(ctl.charge_limit(-1, -1)["custom"])
+        self.assertEqual(ctl.charge_limit(-2, -2)["status"], "saved")
+        with self.assertRaises(ValueError):
+            ctl.charge_limit(50, 60)
 
     def test_charge_validation(self):
         for values in [(49, 55), (80, 84), (70, 101), (-1, 75), (0, 85)]:

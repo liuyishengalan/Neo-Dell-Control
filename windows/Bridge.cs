@@ -31,6 +31,7 @@ sealed class Bridge : IDisposable {
     readonly Power power = new Power();
 #if !CHECK
     readonly BackgroundSensor<Dictionary<string, double>> energy;
+    readonly BackgroundSensor<Battery.Reading> pack;
     readonly BackgroundSensor<GpuReading> graphics;
     GpuMonitor gpu;
     volatile string gpuModels;
@@ -110,7 +111,8 @@ sealed class Bridge : IDisposable {
 #else
         // Driver initialization and cold performance counters can take seconds.
         // Keep both off the synchronous Dell/guard command path.
-        energy = new BackgroundSensor<Dictionary<string, double>>(power.Read);
+        energy = new BackgroundSensor<Dictionary<string, double>>(power.ReadCpu);
+        pack = new BackgroundSensor<Battery.Reading>(new Battery(power).Read);
         graphics = new BackgroundSensor<GpuReading>(() => {
             if (gpu == null) {
                 gpu = new GpuMonitor();
@@ -223,6 +225,7 @@ sealed class Bridge : IDisposable {
 
     void PowerSample(Map temperatures) {
         var values = energy.Sample(1800);
+        var batteryReading = pack.Sample(1800);
         var reading = graphics.Sample(gpuModels == null ? 4000 : gpu.Interval);
         if (temperatures == null) return;
         if (values == null) values = new Dictionary<string, double>();
@@ -237,10 +240,17 @@ sealed class Bridge : IDisposable {
             if (!Double.IsNaN(reading.Temperature)) temperatures["gpu"] = reading.Temperature;
         }
         sample["power_W"] = watts;
+        BatterySample(batteryReading);
+    }
+#endif
+    void BatterySample(Battery.Reading batteryReading) {
+        if (batteryReading == null) return;
+        var values = batteryReading.Values;
         if (values.ContainsKey("ac")) sample["ac_online"] = values["ac"] == 1;
         if (!values.ContainsKey("flow")) return;
         var battery = new Map {{"status", values["flow"] < 0 ? "Discharging" :
-            values["flow"] > 0 ? "Charging" : "PluggedIn"}};
+            values["flow"] > 0 ? "Charging" : "Not charging"}};
+        if (!String.IsNullOrEmpty(batteryReading.Key)) battery["pack_id"] = batteryReading.Key;
         CopyNumber(values, "design", battery, "full_design_Wh");
         CopyNumber(values, "cap", battery, "full_Wh");
         CopyNumber(values, "rem", battery, "now_Wh");
@@ -251,7 +261,6 @@ sealed class Bridge : IDisposable {
         CopyNumber(values, "watts", battery, "power_W");
         sample["batteries"] = new Map {{"BAT0", battery}};
     }
-#endif
 
     Map Fans(int[] values, string[] targets) {
         var fans = new Map();
@@ -347,8 +356,10 @@ sealed class Bridge : IDisposable {
 #if !CHECK
         PowerSample(temps);
         if (source >= 0) sample["ac_online"] = source == 1;
-        if (now < 4000 && (energy.Initializing || graphics.Initializing))
+        if (now < 4000 && (energy.Initializing || graphics.Initializing || pack.Initializing))
             nextPoll = Math.Min(nextPoll, now + 800);
+#else
+        BatterySample(TestPort.BatteryFixture());
 #endif
     }
 

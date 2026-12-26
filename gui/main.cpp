@@ -1,3 +1,4 @@
+#include "battery.h"
 #include "catalog.h"
 #include "productphoto.h"
 #include "transport.h"
@@ -61,6 +62,9 @@ class Backend final : public QObject {
   QPointer<QQuickWindow> window;
 
   Q_PROPERTY(QVariantMap data READ data NOTIFY sampled)
+  Q_PROPERTY(QVariantList batteryHistory READ batteryHistory NOTIFY batteryHistoryChanged)
+  Battery::Monitor battery;
+  QVariantList batteryHistory() const { return battery.history(); }
   Q_PROPERTY(QVariantMap session READ session NOTIFY updated)
   Q_PROPERTY(QVariantMap tables READ tables NOTIFY discovered)
   Q_PROPERTY(QString error READ error NOTIFY updated)
@@ -1013,6 +1017,7 @@ public:
       readings["temperatures_C"] = QVariantMap{};
       readings["power_W"] = QVariantMap{};
       readings["batteries"] = QVariantMap{};
+      battery.resetPower();
       auto fans = readings.value("fans").toMap();
       for (auto it = fans.begin(); it != fans.end(); ++it) {
         auto item = it.value().toMap();
@@ -1039,6 +1044,8 @@ public:
                 emit discovered();
               }
               readings = sample;
+              if (battery.observe(readings, QDateTime::currentMSecsSinceEpoch(), QDate::currentDate()))
+                emit batteryHistoryChanged();
               if (deviceId.isEmpty() && !readings.value("model").toString().isEmpty())
                 loadDevice();
               emit sampled();
@@ -1047,6 +1054,7 @@ public:
     connect(transport, &Transport::disconnected, this,
             [this](const QString &error) {
               stale.stop();
+              battery.resetPower();
 #ifdef Q_OS_WIN
               // Drop live values and ownership, but keep the local identity
               // for the device card and any in-flight warranty validation.
@@ -1111,6 +1119,7 @@ signals:
   void traceChanged();
   void copyReady();
   void sampled();
+  void batteryHistoryChanged();
   void updated();
   void discovered();
 };

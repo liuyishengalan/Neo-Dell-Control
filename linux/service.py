@@ -189,7 +189,7 @@ class Fans(dbus.service.Object):
         if self.active() or self.result.get("restore_failed"):
             raise RuntimeError("Restore automatic fan control before changing charging")
         if (start, stop) != (-1, -1):
-            if (start, stop) != (0, 0) and not ctl.valid_charge(start, stop):
+            if (start, stop) not in ((0, 0), ctl.EXPRESS) and not ctl.valid_charge(start, stop):
                 raise ValueError("Invalid charge thresholds")
             authorize(sender, MANAGE)
         return json.dumps(ctl.charge_limit(start, stop))

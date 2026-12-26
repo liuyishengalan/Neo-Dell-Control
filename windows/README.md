@@ -10,7 +10,7 @@ Use Windows x64, Visual Studio 2022 with Desktop development with C++, CMake 3.2
 .\windows\build.ps1 -QtDir C:\Qt\6.8.3\msvc2022_64 -Test
 ```
 
-Portable archives are written to `build/windows/`. For example, tag `v1.2.3` with packaging revision 1 produces `dell-control-1.2.3-1-windows-x86_64.zip`. Extract the entire archive and keep the bridge, Qt libraries and Support directory together. Each new version tag publishes both MSI and ZIP packages for x64 and ARM64 (beta), Linux desktop and DKMS packages, and a SHA-256 checksum list.
+Portable archives are written to `build/windows/`. For example, tag `v1.4.0` with packaging revision 1 produces `dell-control-1.4.0-1-windows-x86_64.zip`. Extract the entire archive and keep the bridge, Qt libraries and Support directory together. Each new version tag publishes both MSI and ZIP packages for x64 and ARM64 (beta), Linux desktop and DKMS packages, and a SHA-256 checksum list.
 
 ## Windows installer
 
@@ -22,7 +22,7 @@ Building an MSI requires a .NET 8 or 10 runtime on the build machine and the tar
 
 ```powershell
 .\windows\build.ps1 -QtDir C:\Qt\6.10.2\msvc2022_64 -Installer
-.\windows\installer.ps1 -Archive .\build\windows\dell-control-1.3.1-1-windows-x86_64.zip
+.\windows\installer.ps1 -Archive .\build\windows\dell-control-1.4.0-1-windows-x86_64.zip
 ```
 
 The `.msi` is saved alongside the ZIP. The setup wizard is in English. App language selection is unchanged. To build the experimental EXE instead, pass `-ISCC` with the path to the Inno Setup 6.7.4 compiler.
@@ -76,11 +76,15 @@ On sleep, Dell Control requests that the guard return fan control to the BIOS. A
 
 ## Battery charging
 
-The Windows bridge reads charging thresholds in the background once monitoring starts. Reopening **Power & battery** within one minute reuses the last result. Each change still starts with a fresh firmware read. Monitoring continues during the write, while other hardware changes wait for verification.
+The battery panel combines WMI data and read-only [Windows battery information](https://learn.microsoft.com/en-us/windows/win32/power/battery-information-str). If the driver returns zero for an unknown cycle count, Dell Control shows a dash. Devices reporting only relative units can show percentages but cannot supply a watt-hour trend or runtime estimate. Battery polling runs independently of CPU power monitoring.
+
+The Windows bridge reads charging modes and thresholds in the background once monitoring starts. Reopening **Power & battery** within one minute reuses the last result. Each change still starts with a fresh firmware read. Monitoring continues during the write, while other hardware changes wait for verification.
 
 Open **Power & battery** while BIOS fan control is active. Drag the two handles to set the start and stop thresholds. For example, with 55% and 80%, charging starts below 55% and stops at 80%. Dell Control uses the limits reported by the firmware within Dell's [custom charging ranges](https://dl.dell.com/topicspdf/command-powershell-provider_reference-guide4_en-us.pdf#page=24). The handles stay at least five percentage points apart.
 
-Dragging only previews values. Choose **Apply** and confirm to set both thresholds in Custom mode. Dell Control reads back the settings after writing and attempts to restore the previous values on failure. Check the BIOS if verification fails. Charging settings persist after exit. Choose **Standard** to switch to standard charging where supported. Advanced charging, missing firmware attributes or BIOS locks can prevent changes.
+Select a [charging preset](../README.md#power--battery) or drag either handle to preview a Custom range. **Travel** selects Standard charging when available. **ExpressCharge** requires a matching option in the local BIOS provider's [primary battery settings](https://www.dell.com/support/kbdoc/en-us/000146727/reference-list-for-updated-names-of-attributes-and-possible-values). It uses the exact advertised value. Both modes can work even if adjustable thresholds are unavailable.
+
+Choose **Apply** and confirm to save the change. Dell Control verifies the result and attempts to restore the previous settings on failure. Check the BIOS if verification fails. Charging settings persist after exit. Advanced charging, missing firmware attributes or BIOS locks can prevent changes.
 
 ## Tray icon
 

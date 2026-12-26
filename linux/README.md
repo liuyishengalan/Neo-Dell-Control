@@ -36,22 +36,22 @@ Run commands from the download folder. Replace the sample version and revision w
 ### Debian 13
 
 ```sh
-sudo apt install ./dell-control_1.2.3-1.deb13_amd64.deb
-sudo apt install ./dell-control-dkms_1.2.3-1.deb13_amd64.deb
+sudo apt install ./dell-control_1.4.0-1.deb13_amd64.deb
+sudo apt install ./dell-control-dkms_1.4.0-1.deb13_amd64.deb
 ```
 
 ### Ubuntu 26.04
 
 ```sh
-sudo apt install ./dell-control_1.2.3-1.ubuntu26.04_amd64.deb
-sudo apt install ./dell-control-dkms_1.2.3-1.ubuntu26.04_amd64.deb
+sudo apt install ./dell-control_1.4.0-1.ubuntu26.04_amd64.deb
+sudo apt install ./dell-control-dkms_1.4.0-1.ubuntu26.04_amd64.deb
 ```
 
 ### Fedora 44
 
 ```sh
-sudo dnf install ./dell-control-1.2.3-1.fc44.x86_64.rpm
-sudo dnf install ./dell-control-dkms-1.2.3-1.fc44.x86_64.rpm
+sudo dnf install ./dell-control-1.4.0-1.fc44.x86_64.rpm
+sudo dnf install ./dell-control-dkms-1.4.0-1.fc44.x86_64.rpm
 ```
 
 ### Arch Linux
@@ -59,8 +59,8 @@ sudo dnf install ./dell-control-dkms-1.2.3-1.fc44.x86_64.rpm
 To build both packages locally, run `makepkg -s` as your normal user in the `linux/` directory. To use downloaded packages, run the install commands directly.
 
 ```sh
-sudo pacman -U ./dell-control-1.2.3-1-x86_64.pkg.tar.zst
-sudo pacman -U ./dell-control-dkms-1.2.3-1-x86_64.pkg.tar.zst
+sudo pacman -U ./dell-control-1.4.0-1-x86_64.pkg.tar.zst
+sudo pacman -U ./dell-control-dkms-1.4.0-1-x86_64.pkg.tar.zst
 ```
 
 ### Start the service
@@ -78,17 +78,11 @@ Run the GUI as your regular desktop user. For monitoring only, launch `dell-cont
 
 ## Set battery charging thresholds
 
-Open **Power & battery** with the system service running and fan control idle.
-On supported Dell laptops the service reads the primary battery (BAT0) through
-the kernel's charge_types and charge_control_start_threshold / charge_control_end_threshold
-attributes. The fan module is not needed for this feature.
-Set the start threshold to 50–95% and the stop threshold to 55–100%, keeping
-at least five percentage points between them. **Apply** selects Custom mode.
-**Standard** switches back to standard charging where available.
-Confirm the change and authorize it through Polkit. The service checks the
-result and attempts to restore the previous settings if verification fails.
-After updating from an older build, reload systemd and restart the service
-before opening the desktop app.
+The [battery panel](../README.md#power--battery) reads cycle count, capacity and discharge power from the [Linux power supply interface](https://docs.kernel.org/power/power_supply_class.html). When only charge is available, Dell Control uses the design voltage to estimate energy. A dash indicates missing data. The optional fan module is unnecessary for charging or battery monitoring.
+
+To change charging, start the system service and return fan control to the BIOS. The service reads `BAT0/charge_types` and, where available, `charge_control_start_threshold` and `charge_control_end_threshold`. Custom limits allow a start of 50–95% and a stop of 55–100% with a gap of at least five percentage points. **Travel** uses Standard charging where supported. On Dell systems, **ExpressCharge** appears when the kernel exposes `Fast`, which the [dell-laptop driver](https://github.com/torvalds/linux/blob/master/drivers/platform/x86/dell/dell-laptop.c) maps to Dell ExpressCharge.
+
+Select **Apply**, confirm and authorize the change through Polkit. The service checks the result and attempts to restore the previous settings if verification fails. After upgrading from an older build, restart the service to pick up the new modes.
 
 ## Control fans in the GUI
 
@@ -157,7 +151,7 @@ Run these commands from `DellControl/linux`. They work without the extra module.
 
 Press Ctrl+C to stop monitoring. JSON mode prints one object per sample. The CLI reads fan speeds and temperatures from `dell_smm` and `dell_ddv`. The driver reports raw `pwm` values and a `max_rpm` limit. Use `probe` to check the firmware's nominal speed table.
 
-Battery power is an absolute value. Check the battery's `status` field for charge direction. CPU package power requires readable Intel RAPL counters. GPU power and temperature depend on hwmon support. Empty fields indicate unavailable readings.
+Battery power is negative during discharge and positive during charging. Check the battery's `status` field for the current state. CPU package power requires readable Intel RAPL counters. GPU power and temperature depend on hwmon support. Empty fields indicate unavailable readings.
 
 Choose a profile listed by `profile`. The following command changes the system profile and verifies the result. Desktop power management may override it later.
 

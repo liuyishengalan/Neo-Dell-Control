@@ -27,6 +27,7 @@ class BridgeTest(unittest.TestCase):
         self.assertEqual(state["sample"]["bios"], "Test")
         self.assertEqual(state["result"]["tables"]["1"], [0, 4300, 5600])
         self.assertFalse(state["result"]["active"])
+        return state["sample"]
 
     def finish(self):
         self.proc.stdin.close()
@@ -164,6 +165,23 @@ class BridgeTest(unittest.TestCase):
         self.assertNotIn("charge", self.send("State")["result"])
         self.assertTrue(self.send("Start", level=["1=1"])["result"]["active"])
 
+    def test_battery_native_fallback(self):
+        sample = self.launch(TEST_BATTERY="partial")
+        self.assertFalse(sample["ac_online"])
+        self.assertEqual(sample["batteries"]["BAT0"], dict(
+            status="Discharging", percent=50, power_W=-12.5, voltage_V=12.03,
+            full_design_Wh=80, full_Wh=72, now_Wh=36, health_pct=90, cycles=48,
+        ))
+
+    def test_battery_unknown_rate(self):
+        pack = self.launch(TEST_BATTERY="unknown")["batteries"]["BAT0"]
+        self.assertEqual(pack["cycles"], 42)
+        self.assertNotIn("power_W", pack)
+
+    def test_relative_battery_has_no_energy_units(self):
+        pack = self.launch(TEST_BATTERY="relative")["batteries"]["BAT0"]
+        self.assertEqual(pack, dict(status="Discharging", percent=50, voltage_V=12.03, health_pct=90))
+
     def test_charge_limits(self):
         self.launch()
         info = self.charge(-1, -1)
@@ -185,6 +203,38 @@ class BridgeTest(unittest.TestCase):
         data = self.charge(52, 60)
         self.assertEqual((data["status"], data["mode"], data["start"], data["stop"]),
                          ("failed", "Standard", 75, 90))
+
+    def test_express_charge(self):
+        self.launch(TEST_EXPRESS="ExpressCharge")
+        self.assertTrue(self.charge(-1, -1)["express"])
+        self.assertEqual(self.charge(60, 80)["status"], "saved")
+        self.assertIn("error", self.charge(-2, 80))
+        fast = self.charge(-2, -2)
+        self.assertEqual((fast["status"], fast["mode"], fast["start"], fast["stop"]),
+                         ("saved", "Express", 60, 80))
+        self.assertEqual(self.charge(0, 0)["mode"], "Standard")
+        self.send("Start", level=["1=1"])
+        self.assertIn("error", self.send("Charge", start=-2, stop=-2))
+
+    def test_express_without_thresholds(self):
+        self.launch(TEST_NO_CUSTOM="1")
+        self.assertFalse(self.charge(-1, -1)["custom"])
+        self.assertIn("error", self.charge(60, 80))
+        self.assertEqual(self.charge(-2, -2)["mode"], "Express")
+        self.assertEqual(self.charge(0, 0)["mode"], "Standard")
+
+    def test_express_not_advertised(self):
+        self.launch(TEST_EXPRESS="Adaptive")
+        self.assertFalse(self.charge(-1, -1)["express"])
+        self.assertIn("error", self.charge(-2, -2))
+        self.assertEqual(self.charge(-1, -1)["mode"], "Standard")
+
+    def test_express_rejected(self):
+        self.launch(TEST_EXPRESS_REJECT="1")
+        self.assertEqual(self.charge(50, 60)["status"], "saved")
+        state = self.charge(-2, -2)
+        self.assertEqual((state["status"], state["mode"], state["start"], state["stop"]),
+                         ("failed", "Custom", 50, 60))
 
     def test_reconnect_requires_recovery(self):
         self.launch(recovery=True)

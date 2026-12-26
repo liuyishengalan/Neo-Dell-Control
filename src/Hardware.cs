@@ -88,7 +88,8 @@ static class Wmi {
 
 class Power {
     readonly Dictionary<string,PerformanceCounter> meters=new Dictionary<string, PerformanceCounter>();
-    int step;
+    int step,batteryStep;
+    bool relative;
     double wh=double.NaN, design=double.NaN, cycles=double.NaN;
     string battery;
     // Query only these columns. Some firmware fails when WMI requests all static fields.
@@ -180,19 +181,28 @@ class Power {
         }
         details="CPU power: "+L.Get(source)+" | Energy Meter: "+counterInfo+" | EMI: "+emi.status+(source=="Unavailable"?" | "+fallbackInfo:"");
     }
-    public Dictionary<string,double> Read() {
+    internal Dictionary<string,double> ReadCpu() {
         var v=new Dictionary<string,double>();step++;
         try{Cpu(v);}catch(Exception ex){source="Unavailable";details=ex.GetType().Name;}
+        return v;
+    }
+    public Dictionary<string,double> Read() {
+        var v=ReadCpu();
+        ReadBattery(v);
+        return v;
+    }
+    internal void ReadBattery(Dictionary<string,double> v) {
+        batteryStep++;
         try {
             using(var b=Wmi.First("BatteryStatus",@"root\WMI")){
                 string id=Convert.ToString(b["InstanceName"]);
-                if(id!=battery||step%30==1){
+                if(id!=battery||batteryStep%30==1){
                     battery=id;
                     wh=BatteryField("BatteryFullChargedCapacity","FullChargedCapacity",id)/1000;
                     design=BatteryField("BatteryStaticData","DesignedCapacity",id)/1000;
                     cycles=BatteryField("BatteryCycleCount","CycleCount",id);
                     var flags=BatteryField("BatteryStaticData","Capabilities",id);
-                    if(!Double.IsNaN(flags)&&((uint)flags&0x40000000u)!=0)design=wh=double.NaN;
+                    relative=!Double.IsNaN(flags)&&((uint)flags&0x40000000u)!=0;
                 }
                 v["design"]=design;v["health"]=Health(wh,design);
                 var charge=(bool)b["Charging"];var discharge=(bool)b["Discharging"];
@@ -202,9 +212,11 @@ class Power {
                 v["volts"]=Valid(Convert.ToDouble(b["Voltage"]))/1000;
                 v["cap"]=wh;v["cycles"]=cycles;
                 if(wh>0)v["pct"]=Math.Min(100,100*v["rem"]/wh);
+                if(relative) {
+                    v.Remove("cap");v.Remove("design");v.Remove("rem");v.Remove("watts");
+                }
             }
         }catch{}
-        return v;
     }
 }
 

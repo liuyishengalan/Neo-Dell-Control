@@ -41,6 +41,7 @@ def server():
             (fans.Auto, (), "org.dellcontrol.fans"),
             (fans.Stop, (), "org.dellcontrol.fans"),
             (fans.Charge, (65, 85), "org.dellcontrol.manage"),
+            (fans.Charge, (-2, -2), "org.dellcontrol.manage"),
             (fans.Profile, ("balanced",), "org.dellcontrol.manage"),
             (fans.ServiceTag, (), "org.dellcontrol.manage"),
         ]:
@@ -103,6 +104,7 @@ def server():
                 assert fw.commands.count((control.TAKE, 0, 0)) == 1
                 assert [c.args[1] for c in auth.call_args_list] == [
                     service.MANAGE,
+                    service.MANAGE,
                     service.PROBE,
                     service.PROBE,
                     service.FAN_CONTROL,
@@ -141,6 +143,7 @@ if __name__ == "__main__":
             charge = proxy.get_dbus_method("Charge", client.NAME)
             assert json.loads(charge(-1, -1))["status"] == "ready"
             assert json.loads(charge(65, 85)) == dict(start=65, stop=85, status="saved")
+            assert json.loads(charge(-2, -2)) == dict(start=-2, stop=-2, status="saved")
             assert client.request("Probe")["1"][-1] == 4300
 
             if os.geteuid() == 0:

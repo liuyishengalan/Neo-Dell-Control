@@ -8,9 +8,9 @@ using Map = System.Collections.Generic.Dictionary<string, object>;
 namespace DellControl {
 sealed class Charge {
     const string Mode = "PrimaryBattChargeCfg", Start = "CustomChargeStart", Stop = "CustomChargeStop";
-    string mode;
+    string mode, express;
     int start, stop, minStart, maxStart, minStop, maxStop;
-    bool standard;
+    bool standard, custom;
 
 #if CHECK
     string fakeMode = "Standard";
@@ -18,9 +18,14 @@ sealed class Charge {
     void Read() {
         mode = fakeMode; start = fakeStart; stop = fakeStop;
         standard = true; minStart = 50; maxStart = 95; minStop = 55; maxStop = 100;
+        express = ExpressValue(new[] {Environment.GetEnvironmentVariable("TEST_EXPRESS") ?? "Express"});
+        custom = Environment.GetEnvironmentVariable("TEST_NO_CUSTOM") != "1";
     }
     void SetAttribute(string key, string value) {
-        if (key == Mode) fakeMode = value;
+        if (key == Mode) {
+            if (value == express && Environment.GetEnvironmentVariable("TEST_EXPRESS_REJECT") == "1") return;
+            fakeMode = value;
+        }
         if (key == Start && int.Parse(value) > fakeStop - 5) throw new IOException();
         if (key == Stop && int.Parse(value) < fakeStart + 5) throw new IOException();
         if (key == Start) fakeStart = int.Parse(value);
@@ -75,6 +80,8 @@ sealed class Charge {
     }
     void Read() {
         if (!Wmi.Target || !Wmi.Admin) throw new IOException();
+        mode = express = null;
+        standard = custom = false;
         Pair("EnumerationAttribute", Mode, "AdvBatteryChargeCfg", attr => {
             if ((string)attr["AttributeName"] != Mode) {
                 if (Convert.ToString(attr["CurrentValue"]).Trim() == "Enabled") throw new IOException();
@@ -82,14 +89,20 @@ sealed class Charge {
             }
             var options = (string[])attr["PossibleValue"];
             mode = (string)attr["CurrentValue"];
-            if (Convert.ToBoolean(attr["ReadOnly"]) || !options.Contains("Custom") || !options.Contains(mode))
+            if (Convert.ToBoolean(attr["ReadOnly"]) || options == null || !options.Contains(mode))
                 throw new IOException();
             standard = options.Contains("Standard");
+            express = ExpressValue(options);
+            custom = options.Contains("Custom");
         });
-        Pair("IntegerAttribute", Start, Stop, attr => {
-            if ((string)attr["AttributeName"] == Start) Bounds(attr, out start, out minStart, out maxStart);
-            else Bounds(attr, out stop, out minStop, out maxStop);
-        });
+        if (!custom) return;
+        try {
+            Pair("IntegerAttribute", Start, Stop, attr => {
+                if ((string)attr["AttributeName"] == Start) Bounds(attr, out start, out minStart, out maxStart);
+                else Bounds(attr, out stop, out minStop, out maxStop);
+            });
+        } catch (IOException) { custom = false; }
+          catch (ManagementException) { custom = false; }
     }
     ManagementObject api;
     void SetAttribute(string key, string value) {
@@ -103,6 +116,11 @@ sealed class Charge {
         }
     }
 #endif
+    static string ExpressValue(string[] options) {
+        // Send the exact token advertised by the local BIOS, never a guessed alias.
+        return options.FirstOrDefault(x => new[]{"Express", "ExpressCharge", "Express Charge"}
+            .Contains(x, StringComparer.OrdinalIgnoreCase));
+    }
     void Write(string key, string value) {
         SetAttribute(key, value);
         // Most machines return the committed values immediately. Give slow
@@ -125,16 +143,19 @@ sealed class Charge {
         maxStop = Math.Min(100, maxStop);
         maxStart = Math.Min(maxStart, maxStop - 5);
         minStop = Math.Max(minStop, minStart + 5);
-        if (minStart > maxStart || minStop > maxStop || !Allowed(start, stop))
-            throw new IOException();
+        custom = custom && minStart <= maxStart && minStop <= maxStop && Allowed(start, stop);
+        if (!custom && (mode == "Custom" || !standard || express == null)) throw new IOException();
     }
     bool Allowed(int begin, int end) {
-        return begin >= minStart && begin <= maxStart && end >= minStop && end <= maxStop &&
+        return custom && begin >= minStart && begin <= maxStart && end >= minStop && end <= maxStop &&
                end - begin >= 5;
     }
     void Set(string target, int begin, int end) {
-        if (mode != "Custom" && (target == "Custom" || begin != start || end != stop))
-            Write(Mode, "Custom");
+        if (target != "Custom" && (!custom || (begin == start && end == stop))) {
+            if (mode != target) Write(Mode, target);
+            return;
+        }
+        if (mode != "Custom") Write(Mode, "Custom");
         if (!Allowed(begin, end)) throw new IOException();
         // Keep the five-point gap valid at each intermediate write in either direction.
         if (end > stop) Write(Stop, end.ToString());
@@ -147,6 +168,7 @@ sealed class Charge {
     public Map Request(int low, int high) {
         bool query = low == -1 && high == -1;
         bool reset = low == 0 && high == 0;
+        bool fast = low == -2 && high == -2;
 #if CHECK
         int delay;
         if (int.TryParse(Environment.GetEnvironmentVariable("TEST_CHARGE_DELAY_MS"), out delay))
@@ -155,11 +177,13 @@ sealed class Charge {
         try { ReadBounds(); } catch { return new Map {{"status", query ? "unsupported" : "failed"}}; }
         string status = "ready";
         if (!query) {
-            if (reset ? !standard : !Allowed(low, high)) throw new IOException(L.Get("InvalidSettings"));
+            if (fast ? express == null : reset ? !standard : !Allowed(low, high))
+                throw new IOException(L.Get("InvalidSettings"));
             string previous = mode;
             int begin = start, end = stop;
             try {
-                if (reset) Set("Standard", start, stop);
+                if (fast) Set(express, start, stop);
+                else if (reset) Set("Standard", start, stop);
                 else Set("Custom", low, high);
                 status = "saved";
             } catch {
@@ -174,7 +198,9 @@ sealed class Charge {
             }
 #endif
         }
-        return new Map {{"mode", mode}, {"start", start}, {"stop", stop}, {"status", status},
+        return new Map {{"mode", express != null && mode == express ? "Express" : mode},
+                        {"start", start}, {"stop", stop}, {"status", status},
+                        {"express", express != null}, {"custom", custom},
                         {"standard", standard}, {"minStart", minStart}, {"maxStart", maxStart},
                         {"minStop", minStop}, {"maxStop", maxStop}};
     }

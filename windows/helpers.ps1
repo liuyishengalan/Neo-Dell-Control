@@ -15,7 +15,7 @@ try {
         $flags += "/resource:Resources\$item.xml,$item.xml"
     }
     if ($Simulation) { $flags += @('/define:CHECK','..\tests\BridgePort.cs') }
-    & $compiler @flags Hardware.cs FanCurve.cs Gpu.cs EnergyMeter.cs Locale.cs ..\windows\Charge.cs ..\windows\Bridge.cs
+    & $compiler @flags Hardware.cs FanCurve.cs Gpu.cs EnergyMeter.cs Locale.cs ..\windows\Battery.cs ..\windows\Charge.cs ..\windows\Bridge.cs
     if ($LASTEXITCODE) { throw 'Hardware bridge compilation failed' }
     if ($Simulation) { return }
     $support = Join-Path $OutputDir 'Support'

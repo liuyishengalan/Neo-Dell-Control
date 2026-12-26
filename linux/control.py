@@ -3,6 +3,7 @@
 import argparse
 import errno
 import fcntl
+import hashlib
 import json
 import os
 import subprocess
@@ -35,6 +36,9 @@ CHARGE_FILES = {
     "stop": "charge_control_end_threshold",
     "mode": "charge_types",
 }
+# Preserve the two-integer D-Bus signature. -1 queries, 0 restores Standard,
+# and -2 selects an advertised Dell ExpressCharge mode.
+EXPRESS = (-2, -2)
 
 
 def valid_charge(start, stop):
@@ -42,18 +46,23 @@ def valid_charge(start, stop):
 
 
 def charge_state(path):
-    if not all((path / name).is_file() for name in CHARGE_FILES.values()):
+    if not (path / CHARGE_FILES["mode"]).is_file():
         return {"status": "unsupported"}
     modes = (read(path / CHARGE_FILES["mode"]) or "").split()
     active = [m[1:-1] for m in modes if m.startswith("[") and m.endswith("]")]
     available = {m.strip("[]") for m in modes}
     start = number(path / CHARGE_FILES["start"])
     stop = number(path / CHARGE_FILES["stop"])
-    if len(active) != 1 or start is None or stop is None:
+    if len(active) != 1:
         return {"status": "failed"}
-    if "Custom" not in available or not valid_charge(start, stop):
+    custom = ("Custom" in available and start is not None and stop is not None
+              and valid_charge(start, stop))
+    # dell-laptop maps BAT_EXPRESS_MODE_TOKEN to POWER_SUPPLY_CHARGE_TYPE_FAST.
+    express = "Fast" in available and (read(SYS / "class/dmi/id/sys_vendor") or "").lower().startswith("dell")
+    if not custom and (active[0] == "Custom" or not express or "Standard" not in available):
         return {"status": "unsupported"}
     return dict(status="ready", mode=active[0], standard="Standard" in available,
+                custom=custom, express=express,
                 start=start, stop=stop, minStart=50, maxStart=95, minStop=55, maxStop=100)
 
 
@@ -67,9 +76,11 @@ def charge_limit(start, stop):
     before = charge_state(path)
     if (start, stop) == (-1, -1) or before["status"] != "ready":
         return before
-    if (start, stop) == (0, 0) and before["standard"]:
+    if (start, stop) == EXPRESS and before["express"]:
+        target = {"mode": "Fast"}
+    elif (start, stop) == (0, 0) and before["standard"]:
         target = {"mode": "Standard"}
-    elif valid_charge(start, stop):
+    elif before["custom"] and valid_charge(start, stop):
         # Widen before narrowing so the kernel never clamps an intermediate pair.
         target = {"start": start, "stop": stop}
         if start > before["stop"] - 5:
@@ -100,16 +111,20 @@ def charge_limit(start, stop):
 
 
 def battery(path):
+    count = number(path / "cycle_count")
     result = dict(
         status=read(path / "status"),
         percent=number(path / "capacity"),
-        cycles=number(path / "cycle_count"),
+        cycles=count if count is not None and 0 <= count < 0x7fffffff else None,
     )
+    serial = read(path / "serial_number")
+    if serial:
+        result["pack_id"] = hashlib.sha256(serial.encode()).hexdigest()
     for unit in ("energy", "charge"):
         full, design = (
             number(path / (unit + suffix)) for suffix in ("_full", "_full_design")
         )
-        if full and design:
+        if full and design and full > 0 and design > 0:
             result["health_pct"] = min(100, round(100 * full / design, 1))
             break
     voltage = number(path / "voltage_now")
@@ -119,13 +134,14 @@ def battery(path):
     for key in ("now", "full", "full_design"):
         energy = number(path / ("energy_" + key))
         charge = number(path / ("charge_" + key))
-        if energy is not None:
+        if energy is not None and (energy > 0 or (key == "now" and energy == 0)):
             result[key + "_Wh"] = round(energy / 1e6, 2)
-        elif charge is not None and design_v:
+        elif (charge is not None and (charge > 0 or (key == "now" and charge == 0))
+              and design_v and design_v > 0):
             result[key + "_Wh"] = round(charge * design_v / 1e12, 2)
     power = number(path / "power_now")
-    if power is None:
-        voltage, current = number(path / "voltage_now"), number(path / "current_now")
+    if not power:
+        current = number(path / "current_now")
         if voltage is not None and current is not None:
             power = voltage * current / 1e6
     if power is not None:
@@ -222,6 +238,28 @@ def monitor_sample(labels=None):
     return data
 
 
+def external_power(supply):
+    # AC, ACAD and ADP0 are common names. USB-C ports can also source power
+    # to peripherals, so check their online state instead of their presence.
+    direct = number(supply / "AC/online")
+    if direct == 1:
+        return 1
+    result = 0 if direct == 0 else None
+    for path in supply.glob("*"):
+        if path.name == "AC" or path.name.startswith("BAT"):
+            continue
+        if read(path / "type") not in ("Mains", "USB", "USB_C", "USB_PD"):
+            continue
+        if read(path / "scope") == "Device":
+            continue
+        online = number(path / "online")
+        if online == 1:
+            return 1
+        if online == 0:
+            result = 0
+    return result
+
+
 def status(labels=None):
     if labels is None:
         labels = {}
@@ -234,8 +272,8 @@ def status(labels=None):
         model=read(dmi / "product_name"),
         bios=read(dmi / "bios_version"),
         profile=read(SYS / "firmware/acpi/platform_profile"),
-        ac_online=number(supply / "AC/online"),
-        batteries={p.name: battery(p) for p in supply.glob("BAT*")},
+        ac_online=external_power(supply),
+        batteries={p.name: battery(p) for p in sorted(supply.glob("BAT*")) if number(p / "present") != 0},
         module=DEVICE.exists(),
         fans={},
         temperatures_C={},

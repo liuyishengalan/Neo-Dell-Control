@@ -28,6 +28,7 @@ TestCase {
             updateInfo = Object.assign({}, updateInfo, {skipped: skip});
         }
         property var charge: ({})
+        property var batteryHistory: []
         property string chargeOperation: ""
         signal quickPlan(string name)
         signal profileFinished(bool ok)
@@ -39,7 +40,7 @@ TestCase {
             requests.push(automatic);
             releaseStatus = "checking";
         }
-        function chargeLimit(low, high) { if (low >= 0) requests.push([low, high]); }
+        function chargeLimit(low, high) { if (low !== -1) requests.push([low, high]); }
         function notifyInfo(text) { notification = text; }
         function copy(text) { requests.push(text); }
         property string startupState: "off"
@@ -75,9 +76,11 @@ TestCase {
         Qt.application.organization = "DellControlQtTests";
     }
     function init() {
+        mock.busy = false;
         mock.releaseStatus = "";
         mock.updateInfo = {};
         mock.charge = {};
+        mock.batteryHistory = [];
         mock.chargeOperation = "";
         mock.requests = [];
         mock.notification = "";
@@ -626,6 +629,9 @@ TestCase {
         compare(mock.requests, [[75, 80]]);
         mock.chargeOperation = "writing";
         mock.busy = true;
+        // Both properties share the same change signal in the native backend.
+        mock.charge = Object.assign({}, mock.charge);
+        wait(40);
         verify(!apply.enabled && !band.enabled);
         sample({temperatures_C: {temp1: 61}});
         verify(win.online);
@@ -636,6 +642,133 @@ TestCase {
         mock.chargeOperation = "";
         tryVerify(() => band.enabled && !apply.enabled);
         compare(band.second.value, 80);
+        win.hide();
+    }
+    function test_chargePresets() {
+        const limits = {mode: "Custom", standard: true, custom: true, express: true,
+                        start: 70, stop: 90, minStart: 50, maxStart: 95, minStop: 55, maxStop: 100};
+        mock.charge = limits;
+        win.page = 3;
+        win.show();
+        const band = findChild(win, "chargeRange");
+        verify(waitForRendering(band));
+        const apply = findChild(win, "applyCharge");
+        const dialog = findChild(win, "chargeDialog");
+        function preset(id) { return findChild(win.contentItem, "chargePreset_" + id); }
+        const width = band.width;
+        verify(preset("custom").picked && !apply.enabled);
+        for (const [id, pair] of [["daily", [60, 80]], ["desk", [50, 60]],
+                                  ["travel", [0, 0]], ["express", [-2, -2]]]) {
+            mouseClick(preset(id));
+            verify(preset(id).picked && apply.enabled);
+            if (pair[0] > 0) compare([band.first.value, band.second.value], pair);
+            compare(band.width, width);
+            mouseClick(apply);
+            tryVerify(() => dialog.opened);
+            compare([dialog.low, dialog.high], pair);
+            verify(dialog.valid);
+            compare(mock.requests.length, 0);
+            dialog.reject();
+            tryVerify(() => !dialog.visible);
+        }
+        mouseClick(preset("custom"));
+        compare([band.first.value, band.second.value], [70, 90]);
+        verify(!apply.enabled);
+        mouseClick(preset("express"));
+        mouseClick(apply);
+        tryVerify(() => dialog.opened);
+        mock.session = Object.assign({}, mock.session, {active: true});
+        mock.updated();
+        verify(!dialog.valid);
+        dialog.accept();
+        compare(mock.requests.length, 0);
+        tryVerify(() => !dialog.visible);
+        mock.session = Object.assign({}, mock.session, {active: false});
+        mock.updated();
+        mock.charge = {mode: "Standard", standard: true, express: true, custom: false};
+        tryVerify(() => !!preset("express") && preset("express").width > 0 && !preset("custom"));
+        verify(waitForRendering(preset("express")));
+        verify(!findChild(win, "chargeRange").visible);
+        mouseClick(preset("express"));
+        mouseClick(findChild(win, "applyCharge"));
+        tryVerify(() => dialog.opened);
+        mouseClick(findChild(dialog.contentItem, "confirmCharge"));
+        compare(mock.requests, [[-2, -2]]);
+        mock.charge = {mode: "Fast", standard: true, express: true, custom: false};
+        tryVerify(() => preset("express").picked && !findChild(win, "applyCharge").enabled);
+        mock.charge = Object.assign({}, limits, {minStart: 55, standard: false, express: false});
+        tryVerify(() => !preset("express") && !preset("desk") && !!preset("travel"));
+        verify(waitForRendering(preset("travel")));
+        mouseClick(preset("travel"));
+        const fallback = findChild(win, "chargeRange");
+        compare([fallback.first.value, fallback.second.value], [90, 100]);
+        mock.charge = {status: "unsupported"};
+        tryVerify(() => !preset("travel"));
+        win.hide();
+    }
+    function test_batteryReadings() {
+        win.page = 3;
+        win.show();
+        const runtime = findChild(win, "runtimeValue");
+        function metric(i) { return findChild(win.contentItem, "batteryMetric_" + i).text; }
+        compare(metric(1), "—");
+        const row = {cycles: 32, now_Wh: 39, full_Wh: 65, full_design_Wh: 70, power_W: -15,
+                     status: "Discharging", percent: 60};
+        sample({ac_online: false, batteries: {BAT0: row}});
+        compare(metric(1), "32CyclesSuffix");
+        compare(metric(2), "65 Wh");
+        compare(metric(3), "70 Wh");
+        compare(runtime.text, "EstimatingRuntime");
+        for (const [minutes, expected] of [[59, "RuntimeMinutes"], [60, "RuntimeHours"]]) {
+            sample({batteries: {BAT0: Object.assign({}, row, {minutes_left: minutes})}});
+            compare(runtime.text, expected);
+        }
+        sample({ac_online: true, batteries: {BAT0: {status: "Charging", power_W: 30}}});
+        compare(runtime.text, "30 W");
+        compare(metric(1), "—");
+        const batteryChannel = findChild(win.contentItem, "powerChannel_4");
+        verify(waitForRendering(batteryChannel));
+        mouseClick(batteryChannel);
+        compare(win.powerIndex, 4);
+        compare(win.powers[win.powerIndex], 30);
+        win.hide();
+    }
+    function test_healthHistory() {
+        win.page = 3;
+        win.show();
+        const dialog = findChild(win, "batteryHistoryDialog");
+        const trend = findChild(win, "batteryTrend");
+        const delta = findChild(win, "historyDelta");
+        const open = findChild(win, "openBatteryHistory");
+        verify(waitForRendering(open));
+        mouseClick(open);
+        tryVerify(() => dialog.opened);
+        verify(!trend.visible);
+        const entries = [{date: "2026-01-01", wh: 82}, {date: "2026-06-01", wh: 81},
+                         {date: "2026-07-01", wh: 79}, {date: "2026-07-30", wh: 78.5}];
+        mock.batteryHistory = [entries[0]];
+        verify(!trend.visible);
+        compare(delta.text, "—");
+        mock.batteryHistory = entries;
+        compare(trend.count, 3);
+        compare(delta.text, "-2.50 Wh");
+        verify(waitForRendering(trend));
+        for (const [days, total] of [[30, 2], [365, 4], [90, 3]]) {
+            mouseClick(findChild(dialog.contentItem, "historyDays" + days));
+            compare(trend.count, total);
+            compare(trend.point.wh, 78.5);
+        }
+        mouseClick(trend, trend.plotLeft, 20);
+        compare(trend.point.wh, 81);
+        keyClick(Qt.Key_Right);
+        compare(trend.point.wh, 79);
+        keyClick(Qt.Key_End);
+        compare(trend.point.wh, 78.5);
+        keyClick(Qt.Key_Home);
+        compare(trend.point.wh, 81);
+        mock.batteryHistory = [];
+        verify(!trend.visible);
+        dialog.close();
         win.hide();
     }
     function test_adapterUnplugged() {

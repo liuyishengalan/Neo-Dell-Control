@@ -5,6 +5,7 @@ import QtQuick.Shapes
 import QtCore
 import "ManualTargets.js" as ManualTargets
 import "LinuxSetup.js" as LinuxSetup
+import "Charging.js" as Charging
 
 ApplicationWindow {
     id: root
@@ -106,6 +107,23 @@ ApplicationWindow {
     readonly property var temps: Object.assign({}, d.temperatures_C || {}, s.temperatures_C || {})
     readonly property var sensors: Object.keys(temps).sort((a, b) => (Number(!a.startsWith("temp")) - Number(!b.startsWith("temp"))) || (a.startsWith("temp") ? Number(a.slice(4)) - Number(b.slice(4)) : a.localeCompare(b)))
     readonly property var battery: d.batteries?.BAT0 || Object.values(d.batteries || {})[0] || ({})
+    readonly property var healthHistory: backend.batteryHistory || []
+    readonly property bool discharging: battery.status === "Discharging" && !d.ac_online
+    readonly property string batteryState: {
+        if (battery.status === "Full") return words.BatteryFull;
+        if (battery.status === "Not charging") return d.ac_online ? words.PluggedIn : words.OnBattery;
+        if (battery.status === "Discharging" || battery.status === "Charging" || battery.status === "PluggedIn")
+            return words[battery.status];
+        return battery.percent == null ? words.BatteryUnavailable : (d.ac_online ? words.PluggedIn : words.OnBattery);
+    }
+    readonly property string runtimeText: {
+        const minutes = battery.minutes_left;
+        if (!discharging) return "";
+        if (!(minutes > 0)) return battery.power_W < 0 && (battery.now_Wh > 0 ||
+            (battery.percent > 0 && battery.full_Wh > 0)) ? words.EstimatingRuntime : "—";
+        if (minutes < 60) return words.RuntimeMinutes.replace("{0}", minutes);
+        return words.RuntimeHours.replace("{0}", Math.floor(minutes / 60)).replace("{1}", minutes % 60);
+    }
     readonly property var cpu: temps.temp1 ?? temps.coretemp
     readonly property var gpu: temps.gpu ?? temps.amdgpu ?? temps.nvidia ?? temps.nouveau ?? temps[sensors.find(k => d.sensor_labels?.[k] === "Video")]
     readonly property int peak: s.peak_C ?? Math.max(0, ...sensors.filter(k => k.startsWith("temp")).map(k => temps[k] || 0))
@@ -925,7 +943,7 @@ ApplicationWindow {
         background: Rectangle {
             radius: 9
             color: b.primary ? (b.hovered ? "#0054b3" : "#006bd6") : b.hovered || b.chosen ? root.soft : b.link ? "transparent" : root.canvasTone
-            border.color: b.activeFocus || b.chosen ? root.accent : b.hovered ? "#6D94BF" : "transparent"
+            border.color: b.visualFocus || b.chosen ? root.accent : b.hovered ? "#6D94BF" : "transparent"
         }
     }
     component OptionCheck: CheckBox {
@@ -1364,7 +1382,9 @@ ApplicationWindow {
             }
             Hint {
                 visible: stat.idx === 2
-                text: root.shown(root.battery.power_W, " W") + root.words.HealthSuffix + root.shown(root.battery.health_pct, "%")
+                text: root.shown(root.battery.power_W, " W") + (root.discharging && root.battery.minutes_left > 0 ?
+                    "   ·   " + root.words.TimeLeft + root.runtimeText :
+                    root.words.HealthSuffix + root.shown(root.battery.health_pct, "%"))
                 Layout.fillWidth: true
             }
         }
@@ -2184,134 +2204,401 @@ ApplicationWindow {
     }
     component ChargeRange: ColumnLayout {
         id: editor
-        spacing: 4
+        spacing: 11
         readonly property var limits: root.charging
+        readonly property bool hasSlider: Charging.custom(limits)
         readonly property int low: Math.round(chargeSlider.first.value)
         readonly property int high: Math.round(chargeSlider.second.value)
-        readonly property bool valid: low >= limits.minStart && low <= limits.maxStart &&
-                                      high >= limits.minStop && high <= limits.maxStop && high - low >= 5
-        readonly property bool custom: limits.mode === "Custom"
-        enabled: root.online && !root.running && !root.unconfirmed && !backend.busy && !root.readingCharge
-        function resetValues() {
-            if (limits.mode && !root.savingCharge && !root.readingCharge)
-                chargeSlider.setValues(limits.start, limits.stop);
+        readonly property string applied: Charging.active(limits)
+        readonly property var modes: Charging.options(limits)
+        property string choice: ""
+        property int customLow: 50
+        property int customHigh: 80
+        readonly property var target: Charging.pair(choice, limits, low, high)
+        readonly property bool usingRange: choice !== "" && target[0] > 0
+        readonly property bool hasChanges: modes.includes(choice) && Charging.changed(limits, target)
+        enabled: root.online && !root.running && !root.unconfirmed && !backend.busy &&
+                 !root.readingCharge && !root.savingCharge
+
+        function titleFor(mode) {
+            return ({daily: root.words.ChargeDaily, desk: root.words.ChargeDesk, travel: root.words.ChargeTravel,
+                     custom: root.words.Custom, express: "ExpressCharge"})[mode] || "";
         }
-        Component.onCompleted: if (limits.mode) chargeSlider.setValues(limits.start, limits.stop)
+        function range(a, b) { return a + "% – " + b + "%"; }
+        function subtitleFor(mode) {
+            if (mode === "express") return root.words.ChargeExpress;
+            if (mode === "travel" && limits.standard) return root.words.Standard + " · 100%";
+            const pair = Charging.pair(mode, limits, customLow, customHigh);
+            return range(pair[0], pair[1]);
+        }
+        function currentMode() {
+            if (limits.mode === "Custom") return titleFor(applied) + "  " + range(limits.start, limits.stop);
+            if (applied === "travel") return root.words.Standard;
+            if (applied === "express") return "ExpressCharge";
+            if (limits.mode === "Adaptive") return root.words.ChargeAdaptive;
+            if (["PrimAcUse", "PrimACUse", "Trickle"].includes(limits.mode)) return root.words.ChargeDesk;
+            return root.words.BIOSChargeMode;
+        }
+        function resetValues() {
+            // The bridge re-emits the old limits when a write starts. Keep the
+            // reviewed preset on screen until firmware verification completes.
+            if (root.savingCharge) return;
+            choice = applied;
+            if (hasSlider) {
+                customLow = limits.start;
+                customHigh = limits.stop;
+                chargeSlider.setValues(customLow, customHigh);
+            }
+        }
+        function choose(id) {
+            choice = id;
+            const pair = Charging.pair(id, limits, customLow, customHigh);
+            if (hasSlider) chargeSlider.setValues(pair[0] > 0 ? pair[0] : customLow, pair[0] > 0 ? pair[1] : customHigh);
+        }
+        function moved() {
+            choice = "custom";
+            customLow = low;
+            customHigh = high;
+        }
+        Component.onCompleted: resetValues()
         onLimitsChanged: Qt.callLater(resetValues)
         RowLayout {
-            spacing: 6
+            spacing: 12
+            Head { text: root.words.ChargingMode }
             Hint {
                 Layout.fillWidth: true
+                color: editor.limits.status === "failed" ? root.updateWarning : root.muted
                 text: root.savingCharge ? root.words.ApplyingChanges :
-                      root.words.StartCharge + " " + editor.low + "%    ·    " +
-                      root.words.StopCharge + " " + editor.high + "%"
-                font.weight: Font.DemiBold
-                color: root.ink
-            }
-            Btn {
-                text: root.words.Standard
-                chosen: editor.limits.mode === "Standard"
-                visible: !!editor.limits.standard
-                enabled: !chosen
-                horizontalPadding: 10
-                implicitHeight: 29
-                onClicked: chargeDialog.review(0, 0)
+                      editor.limits.status === "failed" ? root.words.ChargeFailed :
+                      root.words.ActiveCharge + " · " + editor.currentMode() +
+                      (editor.limits.status === "saved" && !editor.hasChanges ? "   ·   " + root.words.ChargeStatusSaved : "")
             }
             Btn {
                 objectName: "applyCharge"
                 text: root.words.Apply
-                enabled: editor.valid && (!editor.custom || editor.low !== editor.limits.start || editor.high !== editor.limits.stop)
                 primary: true
-                horizontalPadding: 10
-                implicitHeight: 29
-                onClicked: chargeDialog.review(editor.low, editor.high)
+                implicitHeight: 32
+                enabled: editor.hasChanges
+                onClicked: chargeDialog.review(editor.titleFor(editor.choice), editor.target[0], editor.target[1])
             }
         }
-        RangeSlider {
-            id: chargeSlider
-            objectName: "chargeRange"
-            Layout.fillWidth: true
-            implicitHeight: 26
-            padding: 0
-            from: editor.limits.minStart ?? 50
-            to: editor.limits.maxStop ?? 100
-            stepSize: 1
-            snapMode: RangeSlider.SnapAlways
-            first.onMoved: first.value = Math.min(first.value, editor.limits.maxStart, second.value - 5)
-            second.onMoved: second.value = Math.max(second.value, editor.limits.minStop, first.value + 5)
-            first.handle: ChargeThumb {
-                band: chargeSlider
-                position: chargeSlider.first.visualPosition
-                active: chargeSlider.first.pressed || chargeSlider.first.hovered || activeFocus
-                label: root.words.StartCharge
+        RowLayout {
+            spacing: 9
+            Repeater {
+                model: editor.modes
+                delegate: Button {
+                    id: preset
+                    required property string modelData
+                    objectName: "chargePreset_" + modelData
+                    readonly property bool picked: editor.choice === modelData
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 1
+                    implicitHeight: 67
+                    padding: 4
+                    text: editor.titleFor(modelData)
+                    Accessible.name: text + " " + editor.subtitleFor(modelData)
+                    Accessible.role: Accessible.RadioButton
+                    Accessible.checked: picked
+                    onClicked: editor.choose(modelData)
+                    background: Rectangle {
+                        radius: 12
+                        color: preset.picked || preset.down ? root.soft : root.canvasTone
+                        border.color: preset.picked || preset.visualFocus ? root.accent :
+                                      preset.hovered ? root.muted : "transparent"
+                        border.width: preset.visualFocus ? 2 : 1
+                        Behavior on color { enabled: root.canAnimate; ColorAnimation { duration: 130 } }
+                    }
+                    contentItem: Column {
+                        spacing: 3
+                        topPadding: 7
+                        Txt {
+                            width: parent.width
+                            text: preset.text
+                            horizontalAlignment: Text.AlignHCenter
+                            font.weight: Font.DemiBold
+                            color: preset.picked ? root.accent : root.ink
+                        }
+                        Hint {
+                            width: parent.width
+                            horizontalAlignment: Text.AlignHCenter
+                            text: editor.subtitleFor(preset.modelData)
+                            color: preset.picked ? root.accent : root.muted
+                        }
+                    }
+                }
             }
-            second.handle: ChargeThumb {
-                band: chargeSlider
-                position: chargeSlider.second.visualPosition
-                active: chargeSlider.second.pressed || chargeSlider.second.hovered || activeFocus
-                label: root.words.StopCharge
+        }
+        RowLayout {
+            visible: editor.hasSlider
+            spacing: 15
+            Hint {
+                text: root.words.Custom
+                color: editor.choice === "custom" ? root.accent : root.muted
+                font.weight: Font.DemiBold
             }
-            background: Rectangle {
-                x: 9
-                y: Math.round((chargeSlider.height - height) / 2)
-                width: chargeSlider.width - 18
-                height: 5
-                radius: 3
+            Rectangle {
+                implicitWidth: 1
+                implicitHeight: 15
+                color: root.edge
+            }
+            Hint {
+                id: startLabel
+                FontMetrics { id: labelMetrics; font: startLabel.font }
+                Layout.preferredWidth: Math.ceil(labelMetrics.advanceWidth(root.words.StartCharge + "  100%"))
+                text: root.words.StartCharge + "  " + editor.low + "%"
+                font.weight: Font.Medium
+                color: editor.usingRange ? root.ink : root.muted
+            }
+            RangeSlider {
+                id: chargeSlider
+                objectName: "chargeRange"
+                Layout.fillWidth: true
+                implicitHeight: 26
+                padding: 0
+                from: editor.limits.minStart ?? 50
+                to: editor.limits.maxStop ?? 100
+                stepSize: 1
+                snapMode: RangeSlider.SnapAlways
+                Accessible.name: root.words.ChargeLimit
+                Accessible.description: root.words.ChargeCustomize
+                first.onMoved: {
+                    first.value = Math.min(first.value, editor.limits.maxStart, second.value - 5);
+                    editor.moved();
+                }
+                second.onMoved: {
+                    second.value = Math.max(second.value, editor.limits.minStop, first.value + 5);
+                    editor.moved();
+                }
+                first.handle: ChargeThumb {
+                    band: chargeSlider
+                    position: chargeSlider.first.visualPosition
+                    active: chargeSlider.first.pressed || chargeSlider.first.hovered || activeFocus
+                    label: root.words.StartCharge
+                }
+                second.handle: ChargeThumb {
+                    band: chargeSlider
+                    position: chargeSlider.second.visualPosition
+                    active: chargeSlider.second.pressed || chargeSlider.second.hovered || activeFocus
+                    label: root.words.StopCharge
+                }
+                background: Rectangle {
+                    x: 9
+                    y: Math.round((chargeSlider.height - height) / 2)
+                    width: chargeSlider.width - 18
+                    height: 5
+                    radius: 3
+                    color: root.edge
+                    Rectangle {
+                        x: chargeSlider.first.visualPosition * parent.width
+                        width: (chargeSlider.second.visualPosition - chargeSlider.first.visualPosition) * parent.width
+                        height: parent.height
+                        radius: 3
+                        color: editor.usingRange ? root.accent : root.muted
+                    }
+                }
+            }
+            Hint {
+                Layout.preferredWidth: Math.ceil(labelMetrics.advanceWidth(root.words.StopCharge + "  100%"))
+                horizontalAlignment: Text.AlignRight
+                text: root.words.StopCharge + "  " + editor.high + "%"
+                font.weight: Font.Medium
+                color: editor.usingRange ? root.ink : root.muted
+            }
+        }
+    }
+    component BatteryCard: Card {
+        objectName: "batteryCard"
+        ColumnLayout {
+            anchors.fill: parent
+            anchors.margins: 21
+            spacing: 12
+            RowLayout {
+                spacing: 8
+                Glyph { kind: "battery"; size: 22; tint: root.green }
+                Head { text: root.words.Battery }
+                Space {}
+                Btn {
+                    objectName: "openBatteryHistory"
+                    text: root.words.BatteryHistory
+                    link: true
+                    suffix: "next"
+                    implicitHeight: 30
+                    onClicked: historyDialog.open()
+                }
+            }
+            RowLayout {
+                spacing: 12
+                Txt {
+                    text: root.shown(root.battery.percent == null ? null : Math.round(root.battery.percent), "%")
+                    font.pixelSize: 41
+                    font.weight: Font.DemiBold
+                }
+                ColumnLayout {
+                    spacing: 2
+                    Layout.fillWidth: true
+                    Hint {
+                        Layout.fillWidth: true
+                        horizontalAlignment: Text.AlignRight
+                        text: root.discharging ? root.words.BatteryRuntime : root.batteryState
+                    }
+                    Txt {
+                        objectName: "runtimeValue"
+                        Layout.fillWidth: true
+                        horizontalAlignment: Text.AlignRight
+                        text: root.discharging ? root.runtimeText : root.shown(root.battery.power_W, " W")
+                        font.pixelSize: 18
+                        font.weight: Font.DemiBold
+                        color: root.green
+                        HoverHandler { id: runtimeHover }
+                        ToolTip.visible: runtimeHover.hovered && root.discharging
+                        ToolTip.text: root.words.RuntimeHint
+                    }
+                }
+            }
+            Rectangle {
+                Layout.fillWidth: true
+                implicitHeight: 8
+                radius: 4
                 color: root.edge
                 Rectangle {
-                    x: chargeSlider.first.visualPosition * parent.width
-                    width: (chargeSlider.second.visualPosition - chargeSlider.first.visualPosition) * parent.width
+                    radius: 4
+                    color: root.green
                     height: parent.height
-                    radius: 3
-                    color: root.accent
+                    width: Math.round(parent.width * Math.min(100, Math.max(0, root.battery.percent || 0)) / 100)
+                    Behavior on width { enabled: root.canAnimate; NumberAnimation { duration: 360; easing.type: Easing.OutCubic } }
+                }
+            }
+            GridLayout {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                Layout.preferredHeight: 225
+                columns: 2
+                columnSpacing: 14
+                rowSpacing: 6
+                Repeater {
+                    model: [root.words.BatteryHealth, root.words.Cycles, root.words.FullCharge,
+                            root.words.DesignCapacity, root.words.Remaining, root.words.Voltage]
+                    delegate: ColumnLayout {
+                        required property int index
+                        required property string modelData
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        Layout.preferredWidth: 1
+                        Layout.preferredHeight: 1
+                        Layout.minimumHeight: implicitHeight
+                        spacing: 2
+                        Hint {
+                            Layout.fillWidth: true
+                            text: modelData
+                            Layout.alignment: Qt.AlignBottom
+                        }
+                        Txt {
+                            objectName: "batteryMetric_" + index
+                            Layout.fillWidth: true
+                            text: [root.shown(root.battery.health_pct, "%"), root.shown(root.battery.cycles, root.words.CyclesSuffix),
+                                   root.shown(root.battery.full_Wh, " Wh"), root.shown(root.battery.full_design_Wh, " Wh"),
+                                   root.shown(root.battery.now_Wh, " Wh"), root.shown(root.battery.voltage_V, " V")][index]
+                            font.pixelSize: 18
+                            font.weight: Font.DemiBold
+                            color: index === 0 ? root.green : root.ink
+                            Layout.alignment: Qt.AlignTop
+                            Accessible.name: modelData + " " + text
+                        }
+                    }
                 }
             }
         }
     }
     component PowerCard: Card {
-        required property bool batteryPage
+        objectName: "powerCard"
         ColumnLayout {
             anchors.fill: parent
             anchors.margins: 21
-            spacing: 9
+            spacing: 12
             RowLayout {
-                Head {
-                    text: batteryPage ? root.words.Battery : root.words.PowerDetails
-                }
-                Space {}
+                spacing: 8
+                Glyph { kind: "power"; size: 20; tint: root.violet }
+                Head { Layout.fillWidth: true; text: root.words.PowerTrend }
                 Hint {
-                    text: batteryPage ? (root.words[root.battery.status] || (root.d.ac_online ? root.words.PluggedIn : root.shown(root.battery.status))) : root.platformName
-                    color: root.green
+                    Layout.preferredHeight: 30
+                    text: root.adapterWatts ? root.words.Adapter + "  " + root.adapterWatts + " W" :
+                          root.d.ac_online ? root.words.PluggedIn : root.discharging ? root.words.OnBattery : ""
+                    font.weight: Font.Medium
                 }
             }
-            Repeater {
-                model: batteryPage ? [root.words.Remaining, root.words.Voltage, root.words.Cycles, root.words.BatteryHealth, root.words.FullCharge, root.words.DesignCapacity] : [root.words.CpuPackage, root.words.CoresPp0, root.words.UncorePp1, root.words.Dram, root.words.DetectedAdapter, root.words.BatteryFlow]
-                delegate: Metric {
-                    required property string modelData
-                    required property int index
-                    label: modelData
-                    Layout.fillHeight: true
-                    value: batteryPage ? [root.shown(root.battery.now_Wh, " Wh") + "    " + root.shown(root.battery.percent, "%"), root.shown(root.battery.voltage_V, " V"), root.battery.cycles, root.shown(root.battery.health_pct, "%"), root.shown(root.battery.full_Wh, " Wh"), root.shown(root.battery.full_design_Wh, " Wh")][index] : root.shown(index === 4 ? root.adapterWatts : index === 5 ? root.battery.power_W : root.powers[index], " W")
-                    tone: batteryPage && index === 3 ? root.green : !batteryPage && index >= 4 ? root.green : !batteryPage && index === 0 ? root.violet : root.ink
+            Trend {
+                id: powerChart
+                ViewMotion {
+                    id: powerMotion
+                    enabled: powerChart.visible && root.canAnimate
+                    selection: root.powerIndex
                 }
-            }
-            Rule {}
-            Loader {
-                id: chargeEditor
-                active: batteryPage && root.online && !root.running && !!root.charging.mode
-                visible: active
+                opacity: powerMotion.progress
+                transform: Translate { x: 10 * powerMotion.offset }
+                cadence: root.running && root.s.sampled_ms ? 1000 : 2000
                 Layout.fillWidth: true
-                sourceComponent: ChargeRange {}
+                Layout.fillHeight: true
+                axes: true
+                samplesLabel: root.words.LastSamples
+                nowLabel: root.words.Now
+                unit: "W"
+                seriesName: "w" + root.powerIndex
+                values: root.series(seriesName)
+                line: root.violet
+                muted: root.muted
+                HoverHandler { id: powerInfo }
+                ToolTip.visible: powerInfo.hovered
+                ToolTip.delay: 700
+                ToolTip.text: root.words.PowerHint
             }
-            Hint {
-                visible: !chargeEditor.active || root.charging.status === "failed"
-                text: batteryPage && root.running ? root.words.ChargeIdle :
-                      batteryPage && root.readingCharge ? root.words.ChargeLimit + " · " + root.words.Waiting + "…" :
-                      batteryPage && root.charging.status === "unsupported" ? root.words.ChargeUnavailable :
-                      batteryPage && root.charging.status === "failed" ? root.words.ChargeFailed :
-                      batteryPage ? root.words.BatteryHealthHint : root.words.PowerHint
+            GridLayout {
                 Layout.fillWidth: true
-                wrapMode: Text.Wrap
+                columns: 3
+                columnSpacing: 8
+                rowSpacing: 8
+                Repeater {
+                    model: root.powerNames
+                    delegate: Button {
+                        id: channel
+                        required property int index
+                        required property string modelData
+                        readonly property bool picked: root.powerIndex === index
+                        objectName: "powerChannel_" + index
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 1
+                        implicitHeight: 55
+                        padding: 4
+                        text: modelData
+                        Accessible.name: text + " " + root.shown(root.powers[index], " W")
+                        Accessible.checked: picked
+                        onClicked: root.powerIndex = index
+                        background: Rectangle {
+                            radius: 10
+                            color: channel.picked || channel.down ? (root.dark ? "#383150" : "#f0ecff") : root.canvasTone
+                            border.color: channel.picked || channel.visualFocus ? root.violet :
+                                          channel.hovered ? root.muted : "transparent"
+                            border.width: channel.visualFocus ? 2 : 1
+                        }
+                        contentItem: Column {
+                            topPadding: 2
+                            spacing: 1
+                            Hint {
+                                width: parent.width
+                                horizontalAlignment: Text.AlignHCenter
+                                text: channel.text
+                                color: channel.picked ? root.violet : root.muted
+                            }
+                            Txt {
+                                width: parent.width
+                                horizontalAlignment: Text.AlignHCenter
+                                text: root.shown(root.powers[channel.index], " W")
+                                color: channel.picked ? root.violet : root.ink
+                                font.pixelSize: 16
+                                font.weight: Font.DemiBold
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -2766,71 +3053,50 @@ ApplicationWindow {
                     }
                 }
                 ColumnLayout {
-                    spacing: 15
-                    Card {
-                        Layout.preferredHeight: 290
-                        ColumnLayout {
-                            anchors.fill: parent
-                            anchors.margins: 20
-                            spacing: 10
-                            RowLayout {
-                                Head {
-                                    text: root.words.PowerTrend
-                                }
-                                Space {}
-                                Txt {
-                                    color: root.violet
-                                    text: root.powerNames[root.powerIndex] + "     " + root.shown(root.powers[root.powerIndex], " W")
-                                }
-                            }
-                            Trend {
-                                id: powerChart
-                                ViewMotion {
-                                    id: powerMotion
-                                    enabled: powerChart.visible && root.canAnimate
-                                    selection: root.powerIndex
-                                }
-                                opacity: powerMotion.progress
-                                transform: Translate { x: 10 * powerMotion.offset }
-                                cadence: root.running && root.s.sampled_ms ? 1000 : 2000
-                                Layout.fillWidth: true
-                                Layout.fillHeight: true
-                                axes: true
-                                samplesLabel: root.words.LastSamples
-                                nowLabel: root.words.Now
-                                unit: "W"
-                                seriesName: "w" + root.powerIndex
-                                values: root.series(seriesName)
-                                line: root.violet
-                                muted: root.muted
-                            }
-                            RowLayout {
-                                Repeater {
-                                    model: root.powerNames
-                                    delegate: Btn {
-                                        required property int index
-                                        required property string modelData
-                                        Layout.fillWidth: true
-                                        Layout.preferredWidth: 1
-                                        text: modelData
-                                        primary: root.powerIndex === index
-                                        onClicked: root.powerIndex = index
-                                    }
-                                }
-                            }
+                    spacing: 14
+                    RowLayout {
+                        Layout.fillHeight: true
+                        spacing: 14
+                        BatteryCard {
+                            Layout.fillHeight: true
+                            Layout.preferredWidth: 405
+                        }
+                        PowerCard {
+                            Layout.fillHeight: true
+                            Layout.preferredWidth: 515
                         }
                     }
-                    RowLayout {
-                        spacing: 14
-                        PowerCard {
-                            batteryPage: false
-                            Layout.preferredWidth: 1
-                            Layout.fillHeight: true
-                        }
-                        PowerCard {
-                            batteryPage: true
-                            Layout.preferredWidth: 1
-                            Layout.fillHeight: true
+                    Card {
+                        objectName: "chargingCard"
+                        Layout.preferredHeight: chargeEditor.active ? (Charging.custom(root.charging) ? 193 : 160) : 108
+                        ColumnLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: 21
+                            anchors.rightMargin: 21
+                            anchors.topMargin: 17
+                            anchors.bottomMargin: 17
+                            spacing: 7
+                            Loader {
+                                id: chargeEditor
+                                active: root.online && !root.running && !root.unconfirmed && !!root.charging.mode &&
+                                        Charging.options(root.charging).length > 0
+                                visible: active
+                                Layout.fillWidth: true
+                                Layout.fillHeight: true
+                                sourceComponent: ChargeRange {}
+                            }
+                            Head { visible: !chargeEditor.active; text: root.words.ChargingMode }
+                            Hint {
+                                visible: !chargeEditor.active
+                                text: root.running || root.unconfirmed ? root.words.ChargeIdle :
+                                      root.initializing ? root.words.Sampling :
+                                      !root.online ? root.words.Disconnected :
+                                      root.readingCharge || !root.charging.status ? root.words.Waiting + "…" :
+                                      root.charging.status === "failed" ? root.words.ChargeFailed :
+                                      root.words.ChargeUnavailable
+                                Layout.fillWidth: true
+                                wrapMode: Text.Wrap
+                            }
                         }
                     }
                 }
@@ -3256,11 +3522,121 @@ ApplicationWindow {
         onAccepted: saved.automatic = root.ready && saved.autoLayout === root.layoutKey
     }
     AppDialog {
+        id: historyDialog
+        objectName: "batteryHistoryDialog"
+        anchors.centerIn: parent
+        modal: true
+        padding: 24
+        width: Math.min(580, root.width - 48)
+        property int days: 90
+        readonly property var records: {
+            const all = root.healthHistory;
+            if (!all.length) return [];
+            const cutoff = Date.parse(all[all.length - 1].date + "T00:00:00Z") - (days - 1) * 86400000;
+            return all.filter(row => Date.parse(row.date + "T00:00:00Z") >= cutoff);
+        }
+        readonly property real delta: records.length ? records[records.length - 1].wh - records[0].wh : 0
+        background: Rectangle {
+            radius: 18
+            color: root.surface
+            border.color: root.edge
+        }
+        onOpened: capacityGraph.selected = -1
+        contentItem: ColumnLayout {
+            spacing: 16
+            RowLayout {
+                spacing: 8
+                Glyph { kind: "battery"; size: 22; tint: root.green }
+                Head { text: root.words.BatteryHistory; Layout.fillWidth: true }
+                Repeater {
+                    model: [30, 90, 365]
+                    delegate: Btn {
+                        required property int modelData
+                        objectName: "historyDays" + modelData
+                        text: root.words.HistoryPeriod.replace("{0}", modelData)
+                        chosen: historyDialog.days === modelData
+                        horizontalPadding: 10
+                        implicitHeight: 31
+                        onClicked: historyDialog.days = modelData
+                    }
+                }
+            }
+            Rule {}
+            RowLayout {
+                visible: historyDialog.records.length > 0
+                ColumnLayout {
+                    spacing: 3
+                    Hint { text: root.words.FullCharge + "  ·  " + (capacityGraph.point.date || "") }
+                    Txt {
+                        objectName: "historyCapacity"
+                        text: root.shown(capacityGraph.point.wh, " Wh")
+                        font.pixelSize: 25
+                        font.weight: Font.DemiBold
+                        color: root.green
+                    }
+                }
+                Space {}
+                ColumnLayout {
+                    spacing: 3
+                    Hint { text: root.words.CapacityChange }
+                    Txt {
+                        Layout.alignment: Qt.AlignRight
+                        objectName: "historyDelta"
+                        text: historyDialog.records.length < 2 ? "—" :
+                            (historyDialog.delta > 0 ? "+" : "") + historyDialog.delta.toFixed(2) + " Wh"
+                        font.pixelSize: 21
+                        font.weight: Font.DemiBold
+                    }
+                }
+            }
+            BatteryTrend {
+                id: capacityGraph
+                objectName: "batteryTrend"
+                visible: count > 1
+                entries: historyDialog.records
+                Layout.fillWidth: true
+                Layout.preferredHeight: 195
+                line: root.green
+                muted: root.muted
+                grid: root.edge
+                surface: root.surface
+            }
+            Rectangle {
+                visible: historyDialog.records.length < 2
+                Layout.fillWidth: true
+                implicitHeight: 92
+                radius: 12
+                color: root.canvasTone
+                Hint {
+                    anchors.fill: parent
+                    anchors.margins: 14
+                    text: historyDialog.records.length ? root.words.FirstHealthEntry : root.words.BatteryUnavailable
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.Wrap
+                }
+            }
+            RowLayout {
+                spacing: 16
+                Hint {
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    text: root.words.HealthRecorded
+                }
+                Btn { text: root.words.Close; onClicked: historyDialog.close() }
+            }
+        }
+    }
+    AppDialog {
         id: chargeDialog
         objectName: "chargeDialog"
         property int low: 0
         property int high: 0
-        function review(start, stop) {
+        property string presetName: ""
+        readonly property bool valid: root.online && !root.running && !root.unconfirmed && !backend.busy &&
+                                      !root.readingCharge && !root.savingCharge && !!root.charging.mode &&
+                                      Charging.changed(root.charging, [low, high])
+        function review(name, start, stop) {
+            presetName = name;
             low = start;
             high = stop;
             open();
@@ -3268,15 +3644,38 @@ ApplicationWindow {
         anchors.centerIn: parent
         modal: true
         width: 450
-        title: root.words.ChargeLimit
-        standardButtons: Dialog.Ok | Dialog.Cancel
-        contentItem: Txt {
-            wrapMode: Text.Wrap
-            text: (chargeDialog.high ? root.words.ChargeRangeHint.replace("{0}", chargeDialog.low)
-                  .replace("{1}", chargeDialog.high) : root.words.Standard) + root.words.ConfirmBiosSave
+        padding: 22
+        background: Rectangle { radius: 18; color: root.surface; border.color: root.edge }
+        contentItem: ColumnLayout {
+            spacing: 16
+            RowLayout {
+                spacing: 9
+                Glyph { kind: "battery"; size: 22; tint: root.green }
+                Head { Layout.fillWidth: true; text: root.words.ChargingMode + "  ·  " + chargeDialog.presetName }
+            }
+            Txt {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                elide: Text.ElideNone
+                text: (chargeDialog.high === -2 ? root.words.ExpressReview :
+                       chargeDialog.high === 0 ? root.words.StandardReview :
+                       root.words.ChargeRangeHint.replace("{0}", chargeDialog.low)
+                           .replace("{1}", chargeDialog.high)) + root.words.ConfirmBiosSave
+            }
+            RowLayout {
+                spacing: 9
+                Space {}
+                Btn { text: root.words.Cancel; onClicked: chargeDialog.reject() }
+                Btn {
+                    objectName: "confirmCharge"
+                    text: root.words.ConfirmAction
+                    primary: true
+                    enabled: chargeDialog.valid
+                    onClicked: chargeDialog.accept()
+                }
+            }
         }
-        onAccepted: if (!root.running && root.online && !root.unconfirmed && !backend.busy && !root.readingCharge && root.charging.mode)
-            backend.chargeLimit(low, high)
+        onAccepted: if (valid) backend.chargeLimit(low, high)
     }
     AppDialog {
         id: armNotice
