@@ -37,6 +37,18 @@ TestCase {
         property var dellUpdates: ({})
         function configureDell(key, value, expected) { requests.push(["config", key, value, expected]); }
         function checkDellUpdates() { requests.push("dellUpdates"); }
+        property string dbdResult: ""
+        property var dbdBoot: ({})
+        property string dbdOperation: ""
+        property string dbdError: ""
+        property bool dbdStaged: false
+        function selectDbdBoot(mode, only, accepted) {
+            if (mode !== "status")
+                requests.push([mode, only, accepted]);
+        }
+        function rebootAfterDbd() { requests.push("reboot"); }
+        function dbdGuide() { return "# One-boot test"; }
+        function exportDbd() { requests.push("dbd"); }
         signal quickPlan(string name)
         signal profileFinished(bool ok)
         property var requests: []
@@ -93,6 +105,10 @@ TestCase {
         mock.powerConsent = false;
         mock.dellSettings = {};
         mock.dellUpdates = {};
+        mock.dbdBoot = {target: "DBD7", mode: "stock", available: true, nvidia_available: true};
+        mock.dbdOperation = "";
+        mock.dbdStaged = false;
+        mock.dbdError = "";
         mock.requests = [];
         mock.notification = "";
         mock.data = {model: "Test", bios: "1", module: true, ac_online: true,
@@ -628,6 +644,175 @@ TestCase {
         verify(guide(offline).steps.every(x => !x.command.includes("install")));
         compare(guide({active: false, version: 3}).steps[1].label, "RestartService");
         compare(guide(online), null);
+    }
+    function test_linuxDbd() {
+        if (win.windows) return;
+        win.height = win.minimumHeight;
+        win.show();
+        const menu = findChild(win, "dbdMenu");
+        verify(!menu.visible);
+        sample({dbd: {current: "DBD7", stock: "DBD3", target: "DBD7", has_nvidia: true, exclusive: false}});
+        verify(!menu.visible);
+        const info = {current: "DBD3", stock: "DBD3", target: "DBD7", has_nvidia: true, exclusive: true, eligible: true, reason: "ready", bios: "3.3.2", gpu: "2C39"};
+        sample({dbd: info});
+        menu.triggered();
+        const dialog = findChild(win, "dbdDialog");
+        tryVerify(() => dialog.opened);
+        const check = findChild(dialog.contentItem, "dbdConfirm");
+        const button = findChild(dialog.contentItem, "dbdExport");
+        verify(waitForRendering(check));
+        verify(!check.enabled);
+        verify(dialog.height < win.minimumHeight * 0.75);
+        const details = findChild(dialog.contentItem, "dbdDetails");
+        const diagnostics = findChild(dialog.contentItem, "dbdDiagnostics");
+        verify(!diagnostics.visible);
+        mouseClick(details);
+        verify(diagnostics.visible);
+        wait(40);
+        mouseClick(details);
+        verify(!diagnostics.visible);
+        wait(40);
+        mouseClick(findChild(dialog.contentItem, "dbdHelp"));
+        const guide = findChild(win, "dbdGuideDialog");
+        tryVerify(() => guide.opened);
+        guide.close();
+        tryVerify(() => !guide.visible);
+        mock.session = {active: false, version: 4, dbd_export: true};
+        mock.updated();
+        compare(findChild(dialog.contentItem, "dbdCurrent").text, "DBD3");
+        verify(!button.enabled);
+        mouseClick(check);
+        verify(button.enabled);
+        mock.session = {active: true, version: 4, dbd_export: true};
+        mock.updated();
+        verify(!button.enabled && !check.checked);
+        mock.session = {active: false, version: 4, dbd_export: true};
+        mock.updated();
+        mouseClick(check);
+        mouseClick(button);
+        compare(mock.requests, ["dbd"]);
+        verify(!button.enabled);
+        sample({dbd: {current: "DBD7", stock: "DBD3", target: "DBD7", has_nvidia: true, exclusive: true, eligible: false, reason: "active"}});
+        compare(findChild(dialog.contentItem, "dbdCurrent").text, "DBD7");
+        verify(!button.visible && !button.enabled);
+        dialog.close();
+    }
+    function test_linuxPowerGroups() {
+        if (win.windows) return;
+        win.height = win.minimumHeight;
+        win.show();
+        mock.session = {active: false, version: 4, dbd_export: true};
+        mock.updated();
+        const dialog = findChild(win, "dbdDialog");
+        const find = name => findChild(dialog.contentItem, name);
+        for (let group = 0; group < 4; ++group) {
+            const stock = "DBD" + group;
+            const target = "DBD" + (group + 4);
+            const nv = group !== 0;
+            mock.dbdBoot = {target: target, mode: nv ? "once-nv" : "once",
+                            available: true, nvidia_available: nv, managed: true};
+            sample({dbd: {current: stock, stock: stock, target: target, eligible: true,
+                          exclusive: true, reason: "ready", has_nvidia: nv}});
+            findChild(win, "dbdMenu").triggered();
+            tryVerify(() => dialog.opened);
+            verify(waitForRendering(find("dbdOnce")));
+            compare(find("dbdMapping").text, stock + " → " + target);
+            compare(find("dbdCurrent").text, stock);
+            verify(find("dbdNext").text.includes(target));
+            verify(find("dbdExport").text.includes(target));
+            compare(find("dbdCombined").visible, nv);
+            compare(find("dbdOnly").visible, nv);
+            compare(find("dbdNext").text.includes("NVIDIA"), nv);
+            verify(!find("dbdDiagnostics").visible && !find("dbdConfirm").checked);
+            mouseClick(find("dbdConfirm"));
+            mouseClick(find("dbdOnce"));
+            compare(mock.requests[group], ["once", !nv, true]);
+            mouseClick(find("dbdClose"));
+            tryVerify(() => !dialog.visible);
+        }
+    }
+    function test_linuxPowerPolicy() {
+        if (win.windows) return;
+        win.height = win.minimumHeight;
+        win.show();
+        sample({dbd: {current: "DBD3", stock: "DBD3", target: "DBD7", has_nvidia: true, eligible: true, exclusive: true, reason: "ready",
+                      limits: {msr_pl1_W: 98, mmio_pl1_W: 98}}});
+        mock.session = {active: false, version: 4, dbd_export: true};
+        mock.updated();
+        findChild(win, "dbdMenu").triggered();
+        const dialog = findChild(win, "dbdDialog");
+        tryVerify(() => dialog.opened);
+        const find = name => findChild(dialog.contentItem, name);
+        const check = find("dbdConfirm");
+        const once = find("dbdOnce");
+        const persist = find("dbdPersistent");
+        const restore = find("dbdRestore");
+        verify(waitForRendering(once));
+        verify(!once.enabled && !persist.enabled && !restore.enabled);
+        mock.session = {active: false, version: 4, dbd_export: true, dbd_tables: {intel: false, nvidia: true}};
+        mock.updated();
+        verify(!check.enabled && !find("dbdExport").enabled);
+        compare(find("dbdStatus").text, "DbdIntelMismatch");
+        mock.session = {active: false, version: 4, dbd_export: true, dbd_tables: {intel: true, nvidia: false}};
+        mock.updated();
+        compare(find("dbdStatus").text, "DbdNvMismatch");
+        mouseClick(check);
+        verify(!once.enabled && !persist.enabled && find("dbdExport").enabled);
+        mouseClick(check);
+        mock.session = {active: false, version: 4, dbd_export: true, dbd_tables: {intel: true, nvidia: true}};
+        mock.updated();
+        mouseClick(check);
+        mouseClick(once);
+        compare(mock.requests, [["once", false, true]]);
+        verify(!check.checked && !once.enabled);
+        mock.dbdBoot = {target: "DBD7", mode: "once-nv", managed: true, available: true, nvidia_available: false};
+        verify(find("dbdNext").text.includes("NVIDIA"));
+        mouseClick(check);
+        verify(!once.enabled && !persist.enabled);
+        mouseClick(find("dbdOnly"));
+        verify(!check.checked);
+        mouseClick(check);
+        mouseClick(persist);
+        compare(mock.requests[1], ["persistent", true, true]);
+        mock.dbdOperation = "persistent";
+        verify(!restore.enabled && !check.enabled);
+        mock.dbdOperation = "";
+        mock.dbdBoot = {target: "DBD7", mode: "spent", managed: true, available: true, nvidia_active: true};
+        sample({dbd: {current: "DBD7", stock: "DBD3", target: "DBD7", has_nvidia: true, exclusive: true, eligible: false, reason: "active"}});
+        compare(find("dbdCurrent").text, "DBD7");
+        verify(find("dbdNvCurrent").text.includes("DbdNvActive"));
+        verify(find("dbdOffsets").text.includes("DbdUnconfirmed"));
+        sample({dbd: {current: "DBD7", stock: "DBD3", target: "DBD7", has_nvidia: true, exclusive: true, eligible: false, reason: "active",
+                      nvidia: {default_W: 115, enforced_W: 150},
+                      nvpcf: {ctgp_offset_W: 35, tpp_offset_W: 58, matches_18_plus: true}},
+                power_W: {"package-0": 48, nvidia: 120}});
+        verify(find("dbdOffsets").text.includes("DbdMatched"));
+        verify(find("dbdOffsets").text.includes("+58 W"));
+        verify(find("dbdPower").text.includes("48 W") && find("dbdPower").text.includes("120 W"));
+        verify(find("dbdGpuLimits").text.includes("115 W") && find("dbdGpuLimits").text.includes("150 W"));
+        sample({power_W: {"package-0": 18}});
+        verify(!find("dbdPower").text.includes("120 W"));
+        compare(find("dbdNext").text, "DbdStock");
+        mock.dbdStaged = true;
+        wait(30);
+        mouseClick(find("dbdReboot"));
+        const reboot = findChild(win, "dbdRebootDialog");
+        tryVerify(() => reboot.opened);
+        reboot.reject();
+        compare(mock.requests.length, 2);
+        tryVerify(() => !reboot.visible);
+        mock.dbdStaged = false;
+        mock.dbdBoot = {target: "DBD7", mode: "persistent-nv", managed: true, available: false, nvidia_requested: true};
+        verify(find("dbdNvCurrent").text.includes("DbdNvFailed"));
+        compare(find("dbdNext").text, "Unread");
+        sample({dbd: {current: "unknown", exclusive: true, eligible: false, reason: "unsupported"}});
+        mock.session = {};
+        mock.updated();
+        verify(restore.enabled);
+        wait(30);
+        mouseClick(restore);
+        compare(mock.requests[2], ["stock", true, false]);
+        dialog.close();
     }
     function test_linuxInstallTabs() {
         if (win.windows) return;

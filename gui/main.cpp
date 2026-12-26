@@ -7,6 +7,7 @@
 #include "windowsupport.h"
 #include <QApplication>
 #include <QClipboard>
+#include <QCryptographicHash>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -15,6 +16,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLocale>
+#include <QMap>
 #include <QMenu>
 #include <QMessageBox>
 #include <QDateTime>
@@ -276,6 +278,33 @@ class Backend final : public QObject {
     support.closeWriteChannel();
   }
   Q_PROPERTY(bool busy READ busy NOTIFY updated)
+#ifdef Q_OS_LINUX
+  Q_PROPERTY(QString dbdResult MEMBER dbdResult NOTIFY updated)
+  Q_PROPERTY(QVariantMap dbdBoot MEMBER dbdBoot NOTIFY updated)
+  Q_PROPERTY(QString dbdOperation MEMBER dbdOperation NOTIFY updated)
+  Q_PROPERTY(QString dbdError MEMBER dbdError NOTIFY updated)
+  Q_PROPERTY(bool dbdStaged MEMBER dbdStaged NOTIFY updated)
+  QString dbdResult;
+  QString dbdPath;
+  QByteArray dbdExpectedHash;
+  static QByteArray dbdHash(const QString &target) {
+    static const QMap<QString, QByteArray> hashes{
+        {"DBD4", "1c963b1e4598555526384c077e6920b363460b63c00908c7464461a4698335c2"},
+        {"DBD5", "7263ff0b48d9388037d2bab80d8df3ff5e52cb197567acd72bc3544bea93b500"},
+        {"DBD6", "dee7bc422d27baab1b699e31366520cc7d2dbf07ad246344c86b8a17b1b4ec80"},
+        {"DBD7", "dcd2dbb532949f32e57fd97525d5010e2cc009b0f853c841814ba8608bae3dd2"},
+    };
+    return hashes.value(target);
+  }
+  QVariantMap dbdBoot;
+  QString dbdOperation, dbdError;
+  bool dbdStaged = false;
+  bool powerPolicyIdle() const {
+    return !busy() && dbdPath.isEmpty() && dbdOperation.isEmpty() &&
+           state.contains("active") && !state.value("active").toBool() &&
+           !state.value("restore_failed").toBool();
+  }
+#endif
   Q_PROPERTY(QString releaseStatus MEMBER releaseStatus NOTIFY releaseChanged)
   Q_PROPERTY(QVariantMap updateInfo READ updateInfo NOTIFY releaseChanged)
   QNetworkAccessManager releaseNetwork;
@@ -458,6 +487,45 @@ class Backend final : public QObject {
       emit updated();
       return;
     }
+#ifdef Q_OS_LINUX
+    if (method == "DbdBoot" || method == "DbdReboot") {
+      if (dbdOperation.isEmpty())
+        return;
+      const bool readOnly = dbdOperation == "status";
+      if (!readOnly)
+        pending = false;
+      dbdError = error;
+      if (method == "DbdBoot" && error.isEmpty()) {
+        dbdStaged = !readOnly;
+        dbdBoot = obj;
+      }
+      dbdOperation.clear();
+      emit updated();
+      return;
+    }
+    if (method == "DbdArchive") {
+      if (dbdPath.isEmpty())
+        return;
+      QFile file(dbdPath);
+      dbdPath.clear();
+      const auto expected = dbdExpectedHash;
+      dbdExpectedHash.clear();
+      dbdResult = "failed";
+      const auto bytes = QByteArray::fromBase64(
+          obj.value("archive").toByteArray(), QByteArray::AbortOnBase64DecodingErrors);
+      // Only save the deterministic, reviewed archive. Never overwrite a file.
+      if (error.isEmpty() && !expected.isEmpty() &&
+          QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex() == expected &&
+          file.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
+        if (file.write(bytes) == bytes.size() && file.flush())
+          dbdResult = "saved";
+        else
+          file.remove();
+      }
+      emit updated();
+      return;
+    }
+#endif
     if (method == "Charge") {
       // Charge acknowledgements do not complete a pending fan command.
       if (chargeOperation.isEmpty())
@@ -765,6 +833,75 @@ public:
     if (!busy() && state.value("version").toInt() >= 3)
       request("Diagnostics");
   }
+#ifdef Q_OS_LINUX
+  Q_INVOKABLE QString dbdGuide() const {
+    QFile guide(":/DBD.md");
+    return guide.open(QIODevice::ReadOnly) ? QString::fromUtf8(guide.readAll())
+                                          : QString();
+  }
+  Q_INVOKABLE void selectDbdBoot(const QString &mode, bool dbdOnly, bool accepted) {
+    const auto info = readings.value("dbd").toMap();
+    if (!info.value("exclusive").toBool() || !dbdOperation.isEmpty())
+      return;
+    if (mode == "status") {
+      dbdBoot.clear();
+      dbdError.clear();
+      dbdResult.clear();
+      dbdStaged = false;
+      dbdOperation = mode;
+      emit updated();
+      transport->send("DbdBoot", {{"mode", mode}});
+      return;
+    }
+    if (QCoreApplication::arguments().contains("--smoke-test") ||
+        busy() || !dbdPath.isEmpty())
+      return;
+    if (mode == "stock") {
+      if (!dbdBoot.value("managed").toBool())
+        return;
+    } else if ((mode != "once" && mode != "persistent") || !accepted ||
+               !powerPolicyIdle() || !state.value("dbd_export").toBool() ||
+               dbdHash(info.value("target").toString()).isEmpty() ||
+               info.value("target") != dbdBoot.value("target") ||
+               !dbdBoot.value("available").toBool() ||
+               (!dbdOnly && !dbdBoot.value("nvidia_available").toBool())) {
+      return;
+    }
+    dbdOperation = mode;
+    dbdError.clear();
+    dbdResult.clear();
+    dbdStaged = false;
+    request("DbdBoot", {{"mode", mode}, {"dbd_only", dbdOnly}});
+  }
+  Q_INVOKABLE void rebootAfterDbd() {
+    if (!dbdStaged || !powerPolicyIdle() ||
+        QCoreApplication::arguments().contains("--smoke-test"))
+      return;
+    dbdOperation = "reboot";
+    dbdError.clear();
+    request("DbdReboot");
+  }
+  Q_INVOKABLE void exportDbd() {
+    const auto info = readings.value("dbd").toMap();
+    const auto target = info.value("target").toString();
+    const auto hash = dbdHash(target);
+    if (!powerPolicyIdle() || !state.value("dbd_export").toBool() ||
+        !info.value("eligible").toBool() || hash.isEmpty())
+      return;
+    dbdResult.clear();
+    emit updated();
+    dbdPath = QFileDialog::getSaveFileName(
+        nullptr, strings["DbdExport"].toString(),
+        QDir::home().filePath("dell-" + target.toLower() + ".cpio"), "Linux initrd (*.cpio)",
+        nullptr, QFileDialog::DontConfirmOverwrite);
+    if (dbdPath.isEmpty())
+      return;
+    dbdExpectedHash = hash;
+    dbdResult = "saving";
+    emit updated();
+    transport->send("DbdArchive", {});
+  }
+#endif
   Q_INVOKABLE void saveReport(const QString &text) {
     const auto name = QFileDialog::getSaveFileName(
         nullptr, strings["DiagnosticsTitle"].toString(), "DellControl.txt",
@@ -1256,6 +1393,16 @@ static int runDesktop(int argc, char **argv) {
           QMetaObject::invokeMethod(win, "showDiagnostics");
       } else
         win->setProperty("page", page);
+#ifdef Q_OS_LINUX
+      if (app.arguments().last() == "dbd") {
+        auto *dialog = win->findChild<QObject *>("dbdDialog");
+        if (!backend.data().value("dbd").toMap().value("exclusive").toBool() ||
+            !dialog || !QMetaObject::invokeMethod(dialog, "open")) {
+          app.exit(2);
+          return;
+        }
+      }
+#endif
       QTimer::singleShot(400, &app, [&, win] {
         app.exit(win->grabWindow().save("preview.png") &&
                          !backend.data().isEmpty() &&

@@ -202,38 +202,60 @@ def machine():
     )
 
 
+def nvidia_sample(sys, slot, *, limits=False):
+    """Use one driver query only for a PCI device already reporting active."""
+    if read(sys / "bus/pci/devices" / slot / "power/runtime_status") != "active":
+        return {}
+    fields = ["power.draw", "temperature.gpu"]
+    if limits:
+        fields += ["power.default_limit", "enforced.power.limit"]
+    try:
+        result = subprocess.run(
+            [
+                "/usr/bin/nvidia-smi",
+                "-i",
+                slot,
+                "--query-gpu=" + ",".join(fields),
+                "--format=csv,noheader,nounits",
+            ],
+            capture_output=True, text=True, check=True, timeout=1,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    values = {}
+    # Some laptop drivers expose draw but return N/A for one or both limits.
+    for key, raw in zip(("draw_W", "temperature_C", "default_W", "enforced_W"),
+                        result.stdout.strip().split(",")):
+        try:
+            value = float(raw)
+        except ValueError:
+            continue
+        if key == "temperature_C":
+            if 0 < value <= 127:
+                values[key] = round(value)
+        elif 0 < value <= 1000 or (key == "draw_W" and value == 0):
+            values[key] = round(value, 2)
+    return values
+
+
 def monitor_sample(labels=None):
     data = status(labels)
     if "nvidia" in data["power_W"] and "nvidia" in data["temperatures_C"]:
         return data
-    # Ask the driver only for an awake GPU. Never poll nvidia-smi inside fan control.
+    # Never poll nvidia-smi inside fan control. Match the internal GPU on MB16250.
+    slot = data.get("dbd", {}).get("gpu_pci")
     for card in Path("/proc/driver/nvidia/gpus").glob("*"):
-        if (
-            read(SYS / "bus/pci/devices" / card.name / "power/runtime_status")
-            != "active"
-        ):
+        if slot and card.name != slot:
             continue
-        try:
-            result = subprocess.run(
-                [
-                    "/usr/bin/nvidia-smi",
-                    "-i",
-                    card.name,
-                    "--query-gpu=power.draw,temperature.gpu",
-                    "--format=csv,noheader,nounits",
-                ],
-                capture_output=True,
-                text=True,
-                check=True,
-                timeout=1,
-            )
-            power, temp = map(float, result.stdout.strip().split(","))
-            if 0 <= power <= 1000:
-                data["power_W"]["nvidia"] = round(power, 2)
-            if 0 < temp <= 127:
-                data["temperatures_C"]["nvidia"] = round(temp)
-        except (ValueError, OSError, subprocess.SubprocessError):
+        values = nvidia_sample(SYS, card.name, limits=bool(slot))
+        if not values:
             continue
+        if "draw_W" in values:
+            data["power_W"]["nvidia"] = values["draw_W"]
+        if "temperature_C" in values:
+            data["temperatures_C"]["nvidia"] = values["temperature_C"]
+        if slot:
+            data["dbd"]["nvidia"] = values
         break
     return data
 
@@ -280,6 +302,13 @@ def status(labels=None):
         sensor_labels={},
         power_W=power_readings(),
     )
+    if result["model"] == "Dell Pro Max 16 Plus MB16250":
+        import dbd
+
+        if "dbd" not in labels:
+            labels["dbd"] = dbd.inspect(SYS)
+        if labels["dbd"]["exclusive"]:
+            result["dbd"] = dict(labels["dbd"], limits=dbd.limits(SYS), nvpcf=dbd.nvpcf(SYS, labels["dbd"].get("target")))
     for kind in ("fan", "temp"):
         for driver in ("dell_smm", "dell_ddv"):
             path = devices.get(driver)
@@ -748,6 +777,7 @@ def parser():
     sub = p.add_subparsers(dest="command", required=True)
     for cmd, help_text in [
         ("status", "Show sensor readings without changing settings"),
+        ("dbd", "Inspect, export or stage the experimental 18 Plus power policy on the MB16250"),
         ("profile", "Show or set the thermal profile"),
         ("probe", "List firmware fan levels without changing settings"),
         ("set", "Set individual fan targets without changing power profiles"),
@@ -768,6 +798,17 @@ def parser():
             )
         if cmd != "auto":
             s.add_argument("--json", action="store_true")
+        if cmd == "dbd":
+            s.add_argument("--export", metavar="FILE", help="Create a new early initrd without installing it")
+            s.add_argument("--table", metavar="AML", help="Use a verified local PDatTabl instead of sysfs")
+            s.add_argument("--boot", choices=("status", "once", "persistent", "stock"),
+                           help="Inspect or change the GRUB policy for future boots (matching 18 Plus policy)")
+            s.add_argument("--dbd-only", action="store_true",
+                           help="Stage the Intel policy without changing NVIDIA policy")
+            s.add_argument("--accept-risk", action="store_true",
+                           help="Acknowledge the higher power and thermal limits before staging")
+            s.epilog = ("MB16250 only. The 18 Plus policy may exceed cooling capacity. "
+                        "Export saves the matching Intel policy. Boot changes require administrator approval and a reboot.")
         if cmd == "profile":
             s.add_argument("mode", nargs="?")
         if cmd == "status":
@@ -798,6 +839,10 @@ def parser():
 
 def main():
     args = parser().parse_args()
+    if args.command == "dbd":
+        import dbd
+
+        return display(dbd.command(args, SYS), args.json)
     if args.command == "status":
         if args.watch is not None and not 0.5 <= args.watch <= 3600:
             raise ValueError(

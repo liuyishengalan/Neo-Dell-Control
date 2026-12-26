@@ -34,6 +34,7 @@ def server():
     ):
         check.return_value.returncode = 1
         for method, params, action in [
+            (fans.DbdArchive, (), "org.dellcontrol.probe"),
             (fans.Probe, (), "org.dellcontrol.probe"),
             (fans.Firmware, (), "org.dellcontrol.probe"),
             (fans.Start, (plan,), "org.dellcontrol.fans"),
@@ -98,6 +99,7 @@ def server():
         patch.object(service.dell_settings, "request", side_effect=lambda key, value, expected: dict(
             status="saved" if key else "ready", key=key, value=value
         )),
+        patch("dbd.build", return_value=b"test"),
         patch.object(control, "charge_limit", side_effect=lambda start, stop: dict(
             start=start, stop=stop, status="ready" if start == -1 else "saved"
         )),
@@ -128,6 +130,7 @@ def server():
                 assert [c.args[1] for c in auth.call_args_list] == [
                     service.PROBE,
                     service.MANAGE,
+                    service.PROBE,
                     service.MANAGE,
                     service.MANAGE,
                     service.PROBE,
@@ -168,6 +171,7 @@ if __name__ == "__main__":
             settings = proxy.get_dbus_method("DellSettings", client.NAME)
             assert json.loads(settings("", "", ""))["status"] == "ready"
             assert json.loads(settings("light", "Bright", "Dim")) == dict(status="saved", key="light", value="Bright")
+            assert client.request("DbdArchive") == {"archive": "dGVzdA=="}
             charge = proxy.get_dbus_method("Charge", client.NAME)
             assert json.loads(charge(-1, -1))["status"] == "ready"
             assert json.loads(charge(65, 85)) == dict(start=65, stop=85, status="saved")

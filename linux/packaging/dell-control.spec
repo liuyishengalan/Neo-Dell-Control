@@ -60,6 +60,8 @@ fi
 /usr/bin/dell-control-support
 /usr/lib/dell-control/
 /usr/lib/systemd/system/dell-control.service
+/usr/lib/systemd/system/dell-control-nvpcf.service
+/usr/lib/systemd/system/sysinit.target.wants/dell-control-nvpcf.service
 /usr/lib/sysusers.d/dell-control.conf
 /usr/share/applications/dell-control.desktop
 /usr/share/dbus-1/system.d/org.dellcontrol.Fans.conf

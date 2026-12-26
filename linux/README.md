@@ -19,6 +19,16 @@ make gui
 
 Run the GUI as your normal user. Keep the CLI and its Python modules together. The GUI starts the read-only CLI monitor as a child process and samples every two seconds. Charts show 60 samples. During control, the service provides fresh fan and temperature readings about once per second. Use Ctrl+1 through Ctrl+7 to switch pages. The menu offers languages and an animation toggle. Without the service you can monitor hardware and preview RPM curves using the driver's advertised range.
 
+## Experimental 16 Plus power policy
+
+On the Pro Max 16 Plus MB16250, open **16 Plus power policy (beta)** or run `dell-control dbd --boot status --json`. Supported Arch Linux GRUB systems can try the matched 18 Plus policy for one boot. Dell Control automatically pairs DBD0–3 with DBD4–7 by onboard graphics. Integrated systems use Intel only. Supported discrete GPUs can also use the matching NVIDIA offsets. Read the [compatibility and recovery guide](DBD.md) first. The 18 Plus settings can exceed the cooling capacity of the smaller chassis.
+
+## Optional GPU load test
+
+From the `linux/` source directory, run `./gpu-stress.py 60` for a 60-second CUDA FP32 load. The first argument is the duration in whole seconds. Add `--gpu 0 --csv gpu-60s.csv` to select a CUDA device and save 5 Hz samples to a new file. This standalone tool needs Python 3, CUDA runtime, cuBLAS and NVML. Press Ctrl+C to stop. It leaves fan and power settings unchanged.
+
+The CSV records utilization, draw, enforced limit, temperature, clock and NVML clock event reasons. Multiple events can overlap. `sw_thermal` and `hw_thermal` indicate thermal limits. `sw_power_cap` indicates power capping. `hw_power_brake` indicates external hardware braking without identifying its source. Missing telemetry is marked unavailable. See [NVIDIA clock event reasons](https://docs.nvidia.com/deploy/nvml-api/620/api/group__nvmlClocksEventReasons.html).
+
 ## Connection help
 
 Open **Linux installation** from the main menu to see the complete guide, even when the service is connected. The guide selects your distribution when detected. Switch between **Arch Linux**, **Debian 13**, **Ubuntu 26.04**, **Fedora 44** and **From source** to see the relevant commands. Check the package names against the files you downloaded. On Arch, choose the headers for your kernel variant.
@@ -36,22 +46,22 @@ Run commands from the download folder. Replace the sample version and revision w
 ### Debian 13
 
 ```sh
-sudo apt install ./dell-control_1.5.0-1.deb13_amd64.deb
-sudo apt install ./dell-control-dkms_1.5.0-1.deb13_amd64.deb
+sudo apt install ./dell-control_1.5.1-1.deb13_amd64.deb
+sudo apt install ./dell-control-dkms_1.5.1-1.deb13_amd64.deb
 ```
 
 ### Ubuntu 26.04
 
 ```sh
-sudo apt install ./dell-control_1.5.0-1.ubuntu26.04_amd64.deb
-sudo apt install ./dell-control-dkms_1.5.0-1.ubuntu26.04_amd64.deb
+sudo apt install ./dell-control_1.5.1-1.ubuntu26.04_amd64.deb
+sudo apt install ./dell-control-dkms_1.5.1-1.ubuntu26.04_amd64.deb
 ```
 
 ### Fedora 44
 
 ```sh
-sudo dnf install ./dell-control-1.5.0-1.fc44.x86_64.rpm
-sudo dnf install ./dell-control-dkms-1.5.0-1.fc44.x86_64.rpm
+sudo dnf install ./dell-control-1.5.1-1.fc44.x86_64.rpm
+sudo dnf install ./dell-control-dkms-1.5.1-1.fc44.x86_64.rpm
 ```
 
 ### Arch Linux
@@ -59,8 +69,8 @@ sudo dnf install ./dell-control-dkms-1.5.0-1.fc44.x86_64.rpm
 To build both packages locally, run `makepkg -s` as your normal user in the `linux/` directory. To use downloaded packages, run the install commands directly.
 
 ```sh
-sudo pacman -U ./dell-control-1.5.0-1-x86_64.pkg.tar.zst
-sudo pacman -U ./dell-control-dkms-1.5.0-1-x86_64.pkg.tar.zst
+sudo pacman -U ./dell-control-1.5.1-1-x86_64.pkg.tar.zst
+sudo pacman -U ./dell-control-dkms-1.5.1-1-x86_64.pkg.tar.zst
 ```
 
 ### Start the service

@@ -10,7 +10,7 @@ Use Windows x64, Visual Studio 2022 with Desktop development with C++, CMake 3.2
 .\windows\build.ps1 -QtDir C:\Qt\6.8.3\msvc2022_64 -Test
 ```
 
-Portable archives are written to `build/windows/`. For example, tag `v1.5.0` with packaging revision 1 produces `dell-control-1.5.0-1-windows-x86_64.zip`. Extract the entire archive and keep the bridge, Qt libraries and Support directory together. Each new version tag publishes both MSI and ZIP packages for x64 and ARM64 (beta), Linux desktop and DKMS packages, and a SHA-256 checksum list.
+Portable archives are written to `build/windows/`. For example, tag `v1.5.1` with packaging revision 1 produces `dell-control-1.5.1-1-windows-x86_64.zip`. Extract the entire archive and keep the bridge, Qt libraries and Support directory together. Each new version tag publishes both MSI and ZIP packages for x64 and ARM64 (beta), Linux desktop and DKMS packages, and a SHA-256 checksum list.
 
 ## Windows installer
 
@@ -22,7 +22,7 @@ Building an MSI requires a .NET 8 or 10 runtime on the build machine and the tar
 
 ```powershell
 .\windows\build.ps1 -QtDir C:\Qt\6.10.2\msvc2022_64 -Installer
-.\windows\installer.ps1 -Archive .\build\windows\dell-control-1.5.0-1-windows-x86_64.zip
+.\windows\installer.ps1 -Archive .\build\windows\dell-control-1.5.1-1-windows-x86_64.zip
 ```
 
 The `.msi` is saved alongside the ZIP. The setup wizard is in English. App language selection is unchanged. To build the experimental EXE instead, pass `-ISCC` with the path to the Inno Setup 6.7.4 compiler.

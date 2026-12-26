@@ -28,6 +28,51 @@ bool Transport::claimWindow(QObject *window) {
 
 class LinuxTransport final : public Transport {
   QProcess monitor;
+  void bootPolicy(const QVariantMap &plan) {
+    const auto mode = plan.value("mode").toString();
+    QStringList args{"dbd", "--boot", mode, "--json"};
+    if (mode == "once" || mode == "persistent") {
+      args << "--accept-risk";
+      if (plan.value("dbd_only").toBool())
+        args << "--dbd-only";
+    }
+    auto *process = new QProcess(this);
+    connect(process, &QProcess::errorOccurred, this,
+            [this, process](QProcess::ProcessError error) {
+              if (error == QProcess::FailedToStart) {
+                process->deleteLater();
+                emit reply("DbdBoot", {}, process->errorString());
+              }
+            });
+    connect(process, &QProcess::finished, this,
+            [this, process](int code, QProcess::ExitStatus exit) {
+              process->deleteLater();
+              const auto data = QJsonDocument::fromJson(process->readAllStandardOutput())
+                                    .toVariant().toMap();
+              if (exit == QProcess::NormalExit && !code && data.contains("mode"))
+                emit reply("DbdBoot", data, {});
+              else {
+                auto error = QString::fromUtf8(process->readAllStandardError())
+                                 .trimmed().section('\n', -1).left(280);
+                emit reply("DbdBoot", {}, error.isEmpty() ? process->errorString() : error);
+              }
+            });
+    process->start(monitor.program(), args);
+  }
+
+  void reboot() {
+    auto call = QDBusMessage::createMethodCall("org.freedesktop.login1",
+        "/org/freedesktop/login1", "org.freedesktop.login1.Manager", "Reboot");
+    call.setInteractiveAuthorizationAllowed(true);
+    call << true;
+    auto watcher = new QDBusPendingCallWatcher(
+        QDBusConnection::systemBus().asyncCall(call, 120000), this);
+    connect(watcher, &QDBusPendingCallWatcher::finished, this,
+            [this](auto *watcher) {
+              watcher->deleteLater();
+              emit reply("DbdReboot", {}, watcher->error().message());
+            });
+  }
   static QString packageTarget() {
     const auto id = QSysInfo::productType();
     const auto version = QSysInfo::productVersion();
@@ -82,6 +127,10 @@ public:
       monitor.kill();
   }
   void send(const QString &method, const QVariantMap &plan) override {
+    if (method == "DbdBoot")
+      return bootPolicy(plan);
+    if (method == "DbdReboot")
+      return reboot();
     const QString name = "org.dellcontrol.Fans";
     auto call = QDBusMessage::createMethodCall(name, "/org/dellcontrol/Fans",
                                                name, method);

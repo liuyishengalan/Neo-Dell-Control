@@ -17,6 +17,7 @@ from gi.repository import GLib, GLibUnix
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import control as ctl
 import dell_settings
+import dbd
 from client import NAME, PATH, KEYS
 
 
@@ -74,6 +75,10 @@ def decode(raw):
 class Fans(dbus.service.Object):
     def __init__(self, bus):
         super().__init__(bus, PATH)
+        self.dbd_export = dbd.is_16_plus(ctl.SYS)
+        # Only read the immutable tables once per service start. The boot helper
+        # independently validates the originals again before any boot change.
+        self.dbd_tables = dbd.verify_tables(ctl.SYS) if self.dbd_export else {}
         self.worker = None
         self.settings_pending = self.settings_write = False
         self.owner = None
@@ -176,6 +181,8 @@ class Fans(dbus.service.Object):
                 {k: v for k, v in self.result.items() if k != "trace"},
                 active=self.active(),
                 version=4,
+                dbd_export=self.dbd_export,
+                dbd_tables=self.dbd_tables,
                 passive=passive,
                 power_W=self.power,
                 adapter_W=self.adapter,
@@ -238,6 +245,18 @@ class Fans(dbus.service.Object):
         self.observed_at = 0
         self.observed = {}
         return json.dumps({i: fan["nominal"] for i, fan in data["fans"].items()})
+
+    @dbus.service.method(
+        NAME, in_signature="", out_signature="s", sender_keyword="sender"
+    )
+    def DbdArchive(self, sender=None):
+        import base64
+
+        if self.active() or self.result.get("restore_failed"):
+            raise RuntimeError("Restore automatic fan control before exporting a power policy")
+        authorize(sender, PROBE)
+        # No caller-supplied file names or AML. The desktop saves its own copy.
+        return json.dumps({"archive": base64.b64encode(dbd.build(ctl.SYS)).decode("ascii")})
 
     @dbus.service.method(
         NAME, in_signature="", out_signature="s", sender_keyword="sender"

@@ -1,0 +1,11 @@
+[Unit]
+Description=Dell Control experimental MB16250 NVPCF policy
+DefaultDependencies=no
+ConditionKernelCommandLine=dell_nvpcf.enabled=1
+After=systemd-modules-load.service
+Before=sysinit.target nvidia-powerd.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/modprobe dell_nvpcf enabled=1
+RemainAfterExit=yes

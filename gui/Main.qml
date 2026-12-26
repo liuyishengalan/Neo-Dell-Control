@@ -3255,6 +3255,13 @@ ApplicationWindow {
                             onTriggered: root.page = 5
                         }
                         MenuItem {
+                            objectName: "dbdMenu"
+                            visible: !root.windows && !!root.d.dbd?.exclusive
+                            height: visible ? implicitHeight : 0
+                            text: root.words.DbdTitle
+                            onTriggered: dbdDialog.open()
+                        }
+                        MenuItem {
                             objectName: "linuxInstallMenu"
                             visible: !root.windows
                             height: visible ? implicitHeight : 0
@@ -3651,6 +3658,423 @@ ApplicationWindow {
                     visible: !root.linuxGuide
                     text: root.initializing ? root.words.Sampling : root.online ? root.words.Connected : root.words.Disconnected
                 }
+            }
+        }
+    }
+    AppDialog {
+        id: dbdDialog
+        objectName: "dbdDialog"
+        anchors.centerIn: parent
+        width: Math.min(590, root.width - 48)
+        modal: true
+        title: root.words.DbdTitle
+        header: null
+        footer: null
+        padding: 22
+        background: Rectangle {
+            color: root.surface
+            border.color: root.edge
+            radius: 17
+        }
+        readonly property var info: root.d.dbd || ({})
+        readonly property var boot: root.windows ? ({}) : backend.dbdBoot || ({})
+        readonly property var offsets: info.nvpcf || boot.nvpcf || ({})
+        readonly property string op: root.windows ? "" : backend.dbdOperation || ""
+        readonly property string error: root.windows ? "" : backend.dbdError || ""
+        readonly property bool staged: !root.windows && !!backend.dbdStaged
+        readonly property string exportState: root.windows ? "" : backend.dbdResult || ""
+        readonly property bool working: !!op || exportState === "saving"
+        readonly property bool idle: root.online && !!root.s.dbd_export && !root.running && !root.unconfirmed && !backend.busy && !working
+        readonly property string target: info.target || ""
+        readonly property bool supported: !!target && (!!info.eligible || info.reason === "active")
+        readonly property bool hasNvidia: info.has_nvidia === true
+        readonly property bool dbdOnly: !hasNvidia || intelSelected
+        readonly property var tables: root.s.dbd_tables || boot.verified_tables || ({})
+        readonly property bool canExport: supported && !!info.eligible && tables.intel !== false
+        readonly property bool canStage: supported && boot.target === target && boot.helper_available !== false && !!boot.available &&
+                                         tables.intel !== false && (dbdOnly || (!!boot.nvidia_available && tables.nvidia !== false))
+        property bool intelSelected: false
+        property bool expanded: false
+        function nextBoot() {
+            const mode = boot.mode || "";
+            if (mode === "stock" || mode === "spent")
+                return root.words.DbdStock;
+            if (!boot.available || boot.target !== target || !["once", "once-nv", "persistent", "persistent-nv"].includes(mode))
+                return op === "status" ? root.words.Waiting : root.words.Unread;
+            return target + (mode.endsWith("-nv") ? " + NVIDIA" : "") + "  ·  " +
+                   (mode.startsWith("once") ? root.words.DbdOnce : root.words.DbdPersistent);
+        }
+        function select(mode) {
+            backend.selectDbdBoot(mode, dbdOnly, dbdConfirm.checked);
+            dbdConfirm.checked = false;
+        }
+        onAboutToShow: {
+            intelSelected = false;
+            expanded = false;
+            dbdScroll.contentItem.contentY = 0;
+            if (!root.windows && info.exclusive)
+                backend.selectDbdBoot("status", false, false);
+        }
+        onClosed: dbdConfirm.checked = false
+        onTargetChanged: dbdConfirm.checked = false
+        onDbdOnlyChanged: dbdConfirm.checked = false
+        onIdleChanged: if (!idle) dbdConfirm.checked = false
+        onSupportedChanged: if (!supported) dbdConfirm.checked = false
+        contentItem: ScrollView {
+            id: dbdScroll
+            implicitHeight: Math.min(dbdBody.implicitHeight, root.height - 100)
+            contentWidth: availableWidth
+            clip: true
+            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+            ColumnLayout {
+                id: dbdBody
+                width: Math.max(0, dbdScroll.availableWidth - (dbdScroll.ScrollBar.vertical.size < 1 ? 12 : 0))
+                spacing: 10
+                RowLayout {
+                    Layout.fillWidth: true
+                    Head {
+                        Layout.fillWidth: true
+                        text: dbdDialog.title
+                    }
+                    Btn {
+                        objectName: "dbdHelp"
+                        text: root.words.DbdGuide
+                        link: true
+                        glyph: "info"
+                        onClicked: dbdGuideDialog.open()
+                    }
+                    Btn {
+                        objectName: "dbdClose"
+                        glyph: "close"
+                        glyphColor: root.muted
+                        link: true
+                        implicitWidth: 32
+                        Accessible.name: root.words.Close
+                        ToolTip.visible: hovered
+                        ToolTip.text: root.words.Close
+                        onClicked: dbdDialog.close()
+                    }
+                }
+                Rectangle {
+                    Layout.fillWidth: true
+                    implicitHeight: dbdRows.implicitHeight + 28
+                    color: root.canvasTone
+                    radius: 12
+                    ColumnLayout {
+                        id: dbdRows
+                        anchors.fill: parent
+                        anchors.margins: 14
+                        spacing: 10
+                        RowLayout {
+                            Hint { text: root.words.DbdCurrent }
+                            Space {}
+                            Txt {
+                                visible: dbdDialog.supported
+                                text: dbdDialog.info.reason === "active" ? "18 Plus" : root.words.DbdStock
+                                font.weight: Font.DemiBold
+                            }
+                            Txt {
+                                objectName: "dbdCurrent"
+                                text: /^DBD[0-7]$/.test(dbdDialog.info.current) ? dbdDialog.info.current : "—"
+                                color: root.accent
+                                font.weight: Font.DemiBold
+                            }
+                            Hint {
+                                objectName: "dbdNvCurrent"
+                                visible: !!dbdDialog.boot.nvidia_active || !!dbdDialog.boot.nvidia_requested ||
+                                         (dbdDialog.hasNvidia && dbdDialog.info.reason === "active")
+                                text: " ·  NVIDIA " + (dbdDialog.boot.nvidia_active ? root.words.DbdNvActive :
+                                      dbdDialog.boot.nvidia_requested ? root.words.DbdNvFailed :
+                                      dbdDialog.boot.nvidia_active === false ? root.words.DbdStock : "—")
+                                color: dbdDialog.boot.nvidia_active ? root.green : root.muted
+                            }
+                        }
+                        Rule {}
+                        RowLayout {
+                            Hint { text: root.words.DbdNext }
+                            Space {}
+                            Txt {
+                                objectName: "dbdNext"
+                                text: dbdDialog.nextBoot()
+                                font.weight: Font.DemiBold
+                            }
+                        }
+                    }
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    Txt {
+                        visible: dbdDialog.supported
+                        text: root.words.DbdNote
+                        font.weight: Font.DemiBold
+                    }
+                    Hint {
+                        objectName: "dbdMapping"
+                        visible: dbdDialog.supported
+                        text: (dbdDialog.info.stock || "—") + " → " + dbdDialog.target
+                    }
+                    Space {}
+                    Btn {
+                        objectName: "dbdDetails"
+                        text: dbdDialog.expanded ? root.words.DbdCollapse : root.words.DbdDetails
+                        link: true
+                        glyph: "levels"
+                        implicitHeight: 30
+                        onClicked: dbdDialog.expanded = !dbdDialog.expanded
+                    }
+                }
+                Rectangle {
+                    objectName: "dbdDiagnostics"
+                    visible: dbdDialog.expanded
+                    Layout.fillWidth: true
+                    implicitHeight: dbdMetrics.implicitHeight + 28
+                    color: root.canvasTone
+                    radius: 12
+                    ColumnLayout {
+                        id: dbdMetrics
+                        anchors.fill: parent
+                        anchors.margins: 14
+                        spacing: 8
+                        Txt {
+                            text: "MB16250   ·   BIOS " + (dbdDialog.info.bios || "—") +
+                                  (dbdDialog.info.gpu ? "   ·   NVIDIA " + dbdDialog.info.gpu : "")
+                            font.weight: Font.DemiBold
+                        }
+                        RowLayout {
+                            visible: root.powers[0] != null || (dbdDialog.hasNvidia && root.watts.nvidia != null)
+                            Hint {
+                                text: root.words.Power + "   ·   " + (root.d.ac_online == null ? root.words.Unread :
+                                      root.d.ac_online ? root.words.PluggedIn : root.words.OnBattery)
+                            }
+                            Space {}
+                            Hint {
+                                objectName: "dbdPower"
+                                text: "CPU  " + root.shown(root.powers[0], " W") +
+                                      (dbdDialog.hasNvidia ? "    ·    NVIDIA  " + root.shown(root.watts.nvidia, " W") : "")
+                            }
+                        }
+                        RowLayout {
+                            visible: !!dbdDialog.info.limits?.msr_pl1_W || !!dbdDialog.info.limits?.mmio_pl1_W
+                            Hint { text: root.modeNames[root.profiles.indexOf(root.d.profile)] || "CPU" }
+                            Space {}
+                            Hint {
+                                text: ["msr", "mmio"].filter(k => dbdDialog.info.limits?.[k + "_pl1_W"])
+                                        .map(k => k.toUpperCase() + "  PL1  " + dbdDialog.info.limits[k + "_pl1_W"] + " W").join("    ·    ")
+                            }
+                        }
+                        RowLayout {
+                            visible: dbdDialog.hasNvidia && (!!dbdDialog.info.nvidia?.default_W || !!dbdDialog.info.nvidia?.enforced_W)
+                            Hint { text: root.words.DbdGpuLimits }
+                            Space {}
+                            Hint {
+                                objectName: "dbdGpuLimits"
+                                text: root.words.DbdDefault + "  " + root.shown(dbdDialog.info.nvidia?.default_W, " W") +
+                                      "    ·    " + root.words.DbdEnforced + "  " + root.shown(dbdDialog.info.nvidia?.enforced_W, " W")
+                            }
+                        }
+                        RowLayout {
+                            visible: dbdDialog.hasNvidia && !!dbdDialog.boot.nvidia_active
+                            Hint { text: root.words.DbdLastOffsets }
+                            Space {}
+                            Hint {
+                                objectName: "dbdOffsets"
+                                readonly property var v: dbdDialog.offsets
+                                color: v.matches_18_plus ? root.green : root.muted
+                                function offset(value) {
+                                    return (value > 0 ? "+" : "") + value + " W";
+                                }
+                                text: (v.ctgp_offset_W !== undefined ?
+                                      "cTGP  " + offset(v.ctgp_offset_W) + "    ·    TPP  " + offset(v.tpp_offset_W) + "    ·    " : "") +
+                                      (v.matches_18_plus ? root.words.DbdMatched : root.words.DbdUnconfirmed)
+                            }
+                        }
+                        RowLayout {
+                            visible: !!dbdDialog.boot.thermald || !!dbdDialog.boot["nvidia-powerd"]
+                            Repeater {
+                                model: dbdDialog.hasNvidia ? ["thermald", "nvidia-powerd"] : ["thermald"]
+                                delegate: Hint {
+                                    required property string modelData
+                                    Layout.fillWidth: true
+                                    text: modelData + "   " + (dbdDialog.boot[modelData] === "active" ? root.words.DbdRunning :
+                                          dbdDialog.boot[modelData] === "not-found" ? root.words.DbdMissing :
+                                          dbdDialog.boot[modelData] === "inactive" ? root.words.DbdStopped : root.words.Unread)
+                                    color: dbdDialog.boot[modelData] === "active" ? root.green : root.muted
+                                }
+                            }
+                        }
+                    }
+                }
+                RowLayout {
+                    visible: dbdDialog.supported && dbdDialog.hasNvidia
+                    spacing: 8
+                    Btn {
+                        objectName: "dbdCombined"
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 1
+                        Accessible.checked: chosen
+                        Accessible.role: Accessible.RadioButton
+                        text: "Intel + NVIDIA"
+                        glyph: "gpu"
+                        chosen: !dbdDialog.dbdOnly
+                        enabled: !dbdDialog.working
+                        onClicked: dbdDialog.intelSelected = false
+                    }
+                    Btn {
+                        objectName: "dbdOnly"
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 1
+                        Accessible.checked: chosen
+                        Accessible.role: Accessible.RadioButton
+                        text: root.words.DbdOnly
+                        glyph: "cpu"
+                        chosen: dbdDialog.dbdOnly
+                        enabled: !dbdDialog.working
+                        onClicked: dbdDialog.intelSelected = true
+                    }
+                }
+                Hint {
+                    visible: !!text
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    text: dbdDialog.info.reason === "locked" ? root.words.DbdLocked :
+                          !dbdDialog.supported ? root.words.DbdUnsupported :
+                          dbdDialog.dbdOnly ? (dbdDialog.hasNvidia ? root.words.DbdLimits : root.words.DbdUma) : ""
+                }
+                RowLayout {
+                    visible: dbdDialog.supported
+                    Layout.fillWidth: true
+                    spacing: 8
+                    Glyph {
+                        kind: "shield"
+                        size: 16
+                        tint: root.muted
+                        Layout.alignment: Qt.AlignTop
+                        Layout.topMargin: 2
+                    }
+                    Hint {
+                        Layout.fillWidth: true
+                        wrapMode: Text.Wrap
+                        text: root.words.DbdRisk
+                    }
+                }
+                Hint {
+                    Layout.fillWidth: true
+                    objectName: "dbdStatus"
+                    visible: !!text
+                    wrapMode: Text.Wrap
+                    color: !dbdDialog.error && (dbdDialog.staged || dbdDialog.exportState === "saved") ? root.green : root.muted
+                    text: dbdDialog.working ? root.words.Waiting :
+                          dbdDialog.error || (dbdDialog.staged ? root.words.DbdStaged :
+                          dbdDialog.exportState === "saved" ? root.words.DbdSaved :
+                          dbdDialog.exportState === "failed" ? root.words.DbdFailed :
+                          !dbdDialog.supported ? "" :
+                          root.online && !root.s.dbd_export ? root.words.DbdUpdate :
+                          !dbdDialog.idle ? root.words.DbdIdle :
+                          dbdDialog.tables.intel === false ? root.words.DbdIntelMismatch :
+                          !dbdDialog.dbdOnly && dbdDialog.tables.nvidia === false ? root.words.DbdNvMismatch :
+                          !dbdDialog.boot.available ? dbdDialog.boot.detail || root.words.Unread :
+                          dbdDialog.boot.target !== dbdDialog.target ? root.words.DbdUpdate :
+                          dbdDialog.boot.helper_available === false ? root.words.DbdInstallHelper :
+                          !dbdDialog.dbdOnly && !dbdDialog.boot.nvidia_available ? root.words.DbdInstallNv : "")
+                }
+                RowLayout {
+                    visible: dbdDialog.supported || !!dbdDialog.boot.managed
+                    OptionCheck {
+                        id: dbdConfirm
+                        objectName: "dbdConfirm"
+                        text: root.words.DbdConfirm
+                        visible: dbdDialog.supported
+                        enabled: dbdDialog.idle && dbdDialog.supported && (dbdDialog.canStage || dbdDialog.canExport)
+                    }
+                    Space {}
+                    Btn {
+                        objectName: "dbdExport"
+                        link: true
+                        text: root.words.DbdExport + " " + dbdDialog.target
+                        visible: dbdDialog.supported && !!dbdDialog.info.eligible
+                        enabled: visible && dbdDialog.canExport && dbdConfirm.checked && dbdConfirm.enabled
+                        onClicked: {
+                            dbdConfirm.checked = false;
+                            backend.exportDbd();
+                        }
+                    }
+                    Btn {
+                        objectName: "dbdReboot"
+                        text: root.words.DbdReboot
+                        visible: dbdDialog.staged
+                        enabled: dbdDialog.idle
+                        glyph: "reset"
+                        onClicked: dbdRebootDialog.open()
+                    }
+                }
+                Rule { visible: dbdDialog.supported || !!dbdDialog.boot.managed }
+                RowLayout {
+                    visible: dbdDialog.supported || !!dbdDialog.boot.managed
+                    spacing: 8
+                    Btn {
+                        objectName: "dbdRestore"
+                        text: root.words.DbdRestore
+                        visible: !!dbdDialog.boot.managed
+                        glyph: "reset"
+                        enabled: !!dbdDialog.boot.managed && !backend.busy && !dbdDialog.working
+                        onClicked: dbdDialog.select("stock")
+                    }
+                    Space {}
+                    Btn {
+                        objectName: "dbdPersistent"
+                        visible: dbdDialog.supported
+                        text: root.words.DbdPersistent
+                        enabled: dbdDialog.canStage && dbdConfirm.enabled && dbdConfirm.checked
+                        onClicked: dbdDialog.select("persistent")
+                    }
+                    Btn {
+                        objectName: "dbdOnce"
+                        visible: dbdDialog.supported
+                        text: root.words.DbdOnce
+                        primary: true
+                        enabled: dbdDialog.canStage && dbdConfirm.enabled && dbdConfirm.checked
+                        onClicked: dbdDialog.select("once")
+                    }
+                }
+            }
+        }
+    }
+    AppDialog {
+        id: dbdRebootDialog
+        objectName: "dbdRebootDialog"
+        anchors.centerIn: parent
+        width: Math.min(480, root.width - 48)
+        title: root.words.DbdReboot
+        modal: true
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        acceptLabel: root.words.DbdReboot
+        contentItem: Txt {
+            text: root.words.DbdRebootConfirm
+            wrapMode: Text.Wrap
+        }
+        onAccepted: if (dbdDialog.staged && dbdDialog.idle) backend.rebootAfterDbd()
+    }
+    AppDialog {
+        id: dbdGuideDialog
+        objectName: "dbdGuideDialog"
+        title: root.words.DbdGuide
+        anchors.centerIn: parent
+        width: Math.min(810, root.width - 48)
+        height: Math.min(640, root.height - 48)
+        modal: true
+        standardButtons: Dialog.Close
+        contentItem: ScrollView {
+            clip: true
+            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+            TextArea {
+                readOnly: true
+                selectByMouse: true
+                wrapMode: TextEdit.Wrap
+                textFormat: TextEdit.MarkdownText
+                text: dbdGuideDialog.visible && !root.windows ? backend.dbdGuide() : ""
+                color: root.ink
+                font.pixelSize: 14
+                onLinkActivated: link => Qt.openUrlExternally(link)
             }
         }
     }

@@ -28,4 +28,14 @@
       <allow_active>auth_admin_keep</allow_active>
     </defaults>
   </action>
+  <action id="org.dellcontrol.boot">
+    <description>Change the experimental Dell Control boot policy</description>
+    <message>Administrator authentication is required to change the Dell Control GRUB entry and power policy</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/dell-control/dbd_boot.py</annotate>
+  </action>
 </policyconfig>
