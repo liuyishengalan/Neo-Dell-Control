@@ -480,4 +480,16 @@
   <text id="ArmBetaTitle">ARM 测试版</text>
   <text id="ArmBetaMessage">此设备采用 ARM 架构。传感器读数和风扇控制仍在验证中。若无法确认风扇档位，风扇将由 BIOS 自动管理。</text>
   <text id="ArmBetaAccept">我知道了</text>
+  <text id="DownloadUpdate">下载更新</text>
+  <text id="InstallUpdate">安装更新</text>
+  <text id="InstallingUpdate">正在更新…</text>
+  <text id="VerifiedUpdate">校验通过</text>
+  <text id="WindowsUpdateHint">Windows 安装程序会将 Dell Control 安装到 Program Files。原便携版将保留。</text>
+  <text id="LinuxUpdateHint">系统包管理器将更新 Dell Control，保留现有 DKMS 驱动。</text>
+  <text id="DownloadFailed">下载失败，请检查网络和磁盘空间。</text>
+  <text id="InvalidUpdate">安装包校验失败，请重新下载。</text>
+  <text id="InstallFailed">安装失败或已取消，请检查系统权限和包管理器。</text>
+  <text id="UpdateBlocked">请确认 BIOS 风扇控制状态，等待当前操作完成。</text>
+  <text id="ConfirmUpdate">将风扇控制交还 BIOS，安装 {0} 并重启 Dell Control？</text>
+  <text id="ServiceUpdateWarning">更新已安装。请重启 dell-control.service 或系统以加载新版服务。</text>
 </resources>

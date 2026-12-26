@@ -1,6 +1,7 @@
 #include "catalog.h"
 #include "productphoto.h"
 #include "transport.h"
+#include "update.h"
 #include "windowsupport.h"
 #include <QApplication>
 #include <QClipboard>
@@ -13,12 +14,12 @@
 #include <QJsonObject>
 #include <QLocale>
 #include <QMenu>
+#include <QMessageBox>
 #include <QDateTime>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QPainter>
 #include <QPainterPath>
-#include <QRegularExpression>
 #include <QVersionNumber>
 #include <QPointer>
 #include <QProcess>
@@ -38,6 +39,7 @@
 #include "../windows/traymenu.h"
 #include <QtCore/qt_windows.h>
 #else
+#include <unistd.h>
 using TrayMenu = QMenu;
 #endif
 
@@ -270,6 +272,27 @@ class Backend final : public QObject {
   }
   Q_PROPERTY(bool busy READ busy NOTIFY updated)
   Q_PROPERTY(QString releaseStatus MEMBER releaseStatus NOTIFY releaseChanged)
+  Q_PROPERTY(QVariantMap updateInfo READ updateInfo NOTIFY releaseChanged)
+  QNetworkAccessManager releaseNetwork;
+  Updates::Updater updater{&releaseNetwork};
+  QString handoff;
+  bool handoffFailed = false;
+  QVariantMap updateInfo() const {
+    auto info = updater.info();
+    if (!handoff.isEmpty())
+      info["phase"] = "restoring";
+    else if (handoffFailed && updater.ready())
+      info["phase"] = "blocked";
+    return info;
+  }
+  void finishHandoff(bool safe) {
+    handoff.clear();
+    handoffFailed = !safe;
+    if (safe)
+      updater.install();
+    emit releaseChanged();
+    emit updated();
+  }
   Q_PROPERTY(QVariantMap charge MEMBER charge NOTIFY chargeChanged)
   Q_PROPERTY(QString chargeOperation MEMBER chargeOperation NOTIFY chargeChanged)
   QVariantMap charge;
@@ -348,6 +371,8 @@ class Backend final : public QObject {
 
   bool triedProbe = false;
   void markOffline() {
+    if (!handoff.isEmpty())
+      finishHandoff(false);
     // A transport failure is not an acknowledgement from the guard.
     const bool unconfirmed = state.value("active").toBool() ||
                              state.value("restore_failed").toBool();
@@ -377,6 +402,8 @@ class Backend final : public QObject {
       probe();
   }
   void request(QString method, QVariantMap plan = {}) {
+    if ((updater.locked() && method != "State") || (!handoff.isEmpty() && method != handoff))
+      return;
     const bool action = method != "State" && method != "Probe";
     if (action && (pending || chargeOperation == "writing"))
       return;
@@ -466,6 +493,10 @@ class Backend final : public QObject {
     }
     if (method == "Profile")
       emit profileFinished(error.isEmpty());
+    if (method == handoff) {
+      // Only an explicit inactive response can authorize the installer.
+      finishHandoff(Updates::handoffConfirmed(obj, method == "Stop", error));
+    }
     emit updated();
     if (method == "State") {
       autoProbe();
@@ -582,31 +613,54 @@ public:
     if (tray.isVisible())
       tray.showMessage("Dell Control", text, QSystemTrayIcon::Information);
   }
+  Q_INVOKABLE void downloadUpdate() { updater.download(); }
+  Q_INVOKABLE void cancelDownload() { updater.cancel(); }
+  Q_INVOKABLE void installUpdate() {
+    if (!updater.ready() || !handoff.isEmpty())
+      return;
+    if (busy() || syncing || !chargeOperation.isEmpty() || !state.contains("active") ||
+        state.value("restore_failed").toBool())
+      return finishHandoff(false);
+    handoff = state.value("active").toBool() ? "Stop" : "State";
+    emit releaseChanged();
+    emit updated();
+    if (handoff == "Stop" || !polling)
+      request(handoff);
+  }
   Q_INVOKABLE void checkRelease(bool automatic) {
-    if (releaseStatus == "checking" || QCoreApplication::arguments().contains("--smoke-test"))
+    if (releaseStatus == "checking" || updater.downloading() || updater.locked() ||
+        !handoff.isEmpty() || (automatic && updater.ready()) ||
+        QCoreApplication::arguments().contains("--smoke-test"))
       return;
     const auto now = QDateTime::currentSecsSinceEpoch();
     const auto last = QSettings().value("updates/last", 0).toLongLong();
     if (automatic && now >= last && now - last < 86400)
       return;
     releaseStatus = "checking";
-    emit releaseChanged();
-    auto network = new QNetworkAccessManager(this);
+    handoffFailed = false;
+    updater.offer({});
     QNetworkRequest req(QUrl("https://api.github.com/repos/liuyishengalan/Neo-Dell-Control/releases/latest"));
     req.setRawHeader("User-Agent", "Neo-Dell-Control");
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::SameOriginRedirectPolicy);
     req.setTransferTimeout(12000);
-    auto reply = network->get(req);
-    connect(reply, &QNetworkReply::finished, this, [this, automatic, network, reply, now] {
+    auto reply = releaseNetwork.get(req);
+    connect(reply, &QNetworkReply::finished, this, [this, automatic, reply, now] {
       const auto obj = QJsonDocument::fromJson(reply->readAll()).object();
       const auto tag = obj.value("tag_name").toString();
       const auto current = QCoreApplication::applicationVersion();
-      const QRegularExpression format("^v[0-9]+[.][0-9]+[.][0-9]+$");
       releaseStatus = "failed";
-      if (!reply->error() && format.match(tag).hasMatch() && format.match(current).hasMatch() &&
-          !obj.value("prerelease").toBool() && !obj.value("draft").toBool()) {
+      if (!reply->error() && Updates::validTag(tag) && Updates::validTag(current) &&
+          !obj.value("prerelease").toBool(true) && !obj.value("draft").toBool(true)) {
         const bool newer = QVersionNumber::fromString(tag.mid(1)) > QVersionNumber::fromString(current.mid(1));
         releaseStatus = newer ? tag : "current";
+        if (newer) {
+#ifdef Q_OS_WIN
+          const QString target = "windows";
+#else
+          const QString target = readings.value("linux_setup").toMap().value("target").toString();
+#endif
+          updater.offer(Updates::select(obj, target, QSysInfo::buildCpuArchitecture()));
+        }
         QSettings settings;
         settings.setValue("updates/last", now);
         if (automatic && newer && settings.value("updates/notified") != tag) {
@@ -614,7 +668,7 @@ public:
           settings.setValue("updates/notified", tag);
         }
       }
-      network->deleteLater();
+      reply->deleteLater();
       emit releaseChanged();
     });
   }
@@ -867,6 +921,33 @@ public:
     tray.show();
   }
   Backend() {
+    connect(&updater, &Updates::Updater::changed, this, [this] {
+      emit releaseChanged();
+      if (updater.locked() || updater.ready())
+        emit updated();
+    });
+#ifdef Q_OS_LINUX
+    connect(&updater, &Updates::Updater::exiting, this, [this] {
+      // The package replaces service.py, but systemd keeps the old process alive.
+      auto finish = [this](bool ok) {
+        if (!ok)
+          QMessageBox::information(nullptr, "Dell Control", strings["ServiceUpdateWarning"].toString());
+        QCoreApplication::exit(42);
+      };
+      if (state.value("active").toBool() || state.value("restore_failed").toBool() ||
+          !state.contains("active"))
+        return finish(false);
+      auto service = new QProcess(this);
+      connect(service, &QProcess::finished, this, [finish](int code, auto status) {
+        finish(!code && status == QProcess::NormalExit);
+      });
+      connect(service, &QProcess::errorOccurred, this, [finish](auto error) {
+        if (error == QProcess::FailedToStart)
+          finish(false);
+      });
+      service->start("/usr/bin/systemctl", {"try-restart", "dell-control.service"});
+    });
+#endif
     connect(&support, &QProcess::finished, this, &Backend::finishSync);
     connect(&support, &QProcess::errorOccurred, this, [this](auto err) {
       if (err == QProcess::FailedToStart)
@@ -974,7 +1055,8 @@ public:
   QVariantMap session() const { return state; }
   QVariantMap tables() const { return levels; }
   QString error() const { return message; }
-  bool busy() const { return pending || probing || chargeOperation == "writing"; }
+  bool busy() const { return pending || probing || chargeOperation == "writing" ||
+                             !handoff.isEmpty() || updater.locked(); }
   Q_INVOKABLE void probe() {
     if (busy())
       return;
@@ -1019,7 +1101,7 @@ static bool isArmMachine() {
          QSysInfo::buildCpuArchitecture() == "arm64";
 }
 
-int main(int argc, char **argv) {
+static int runDesktop(int argc, char **argv) {
   QApplication app(argc, argv);
   app.setApplicationVersion(DELL_RELEASE_TAG);
   app.setDesktopFileName("dell-control");
@@ -1080,5 +1162,17 @@ int main(int argc, char **argv) {
     });
   }
   return app.exec();
+}
+
+int main(int argc, char **argv) {
+  const int result = runDesktop(argc, argv);
+#ifdef Q_OS_LINUX
+  // Drop the old monitor and the single-instance D-Bus registration first.
+  if (result == 42) {
+    execl("/usr/bin/dell-control-gui", "dell-control-gui", static_cast<char *>(nullptr));
+    return 1;
+  }
+#endif
+  return result;
 }
 #include "main.moc"

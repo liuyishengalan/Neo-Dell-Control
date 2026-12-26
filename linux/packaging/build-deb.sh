@@ -32,7 +32,7 @@ Priority: optional
 Maintainer: Yisheng Liu <liuyishengalan@users.noreply.github.com>
 Homepage: https://github.com/liuyishengalan/Neo-Dell-Control
 Depends: ${libs#shlibs:Depends=}, python3, python3-dbus, python3-gi, polkitd, systemd, qt6-qpa-plugins, qml6-module-qtcore, qml6-module-qtqml-workerscript, qml6-module-qtquick, qml6-module-qtquick-window, qml6-module-qtquick-controls, qml6-module-qtquick-templates, qml6-module-qtquick-layouts, qml6-module-qtquick-shapes
-Recommends: qt6-wayland
+Recommends: qt6-wayland, pkexec
 Suggests: dell-control-dkms
 Description: Dell laptop monitoring and fan control
  Qt desktop, command line monitor and D-Bus fan service for Dell laptops.

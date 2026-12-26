@@ -480,4 +480,16 @@ Exit anyway?</text>
   <text id="ArmBetaTitle">ARM beta</text>
   <text id="ArmBetaMessage">This device uses an ARM processor. Sensor readings and fan control are still being tested. If fan levels cannot be verified, the BIOS retains control.</text>
   <text id="ArmBetaAccept">Got it</text>
+  <text id="DownloadUpdate">Download</text>
+  <text id="InstallUpdate">Install</text>
+  <text id="InstallingUpdate">Updating…</text>
+  <text id="VerifiedUpdate">Verified</text>
+  <text id="WindowsUpdateHint">Windows Installer will update Dell Control in Program Files. Portable copies remain separate.</text>
+  <text id="LinuxUpdateHint">The system package manager will update Dell Control. The DKMS driver stays unchanged.</text>
+  <text id="DownloadFailed">Download failed. Check the connection and disk space.</text>
+  <text id="InvalidUpdate">Package verification failed. Download again.</text>
+  <text id="InstallFailed">Installation failed or was canceled. Check system permissions and the package manager.</text>
+  <text id="UpdateBlocked">Check the BIOS fan control status and wait for pending operations.</text>
+  <text id="ConfirmUpdate">Return fan control to the BIOS, install {0} and relaunch Dell Control?</text>
+  <text id="ServiceUpdateWarning">Update installed. Restart dell-control.service or reboot to load the new service.</text>
 </resources>

@@ -480,4 +480,16 @@ ID del adaptador   </text>
   <text id="ArmBetaTitle">Versión beta para ARM</text>
   <text id="ArmBetaMessage">Este dispositivo utiliza un procesador ARM. Las lecturas de los sensores y el control de los ventiladores están en pruebas. Si no se pueden verificar los niveles, la BIOS conserva el control.</text>
   <text id="ArmBetaAccept">Entendido</text>
+  <text id="DownloadUpdate">Descargar</text>
+  <text id="InstallUpdate">Instalar</text>
+  <text id="InstallingUpdate">Actualizando…</text>
+  <text id="VerifiedUpdate">Verificado</text>
+  <text id="WindowsUpdateHint">Windows Installer instalará Dell Control en Program Files. Se conservarán las copias portátiles.</text>
+  <text id="LinuxUpdateHint">El gestor de paquetes actualizará Dell Control. Se conservará el controlador DKMS.</text>
+  <text id="DownloadFailed">Error de descarga. Compruebe la conexión y el espacio en disco.</text>
+  <text id="InvalidUpdate">Error de verificación. Vuelva a descargar el paquete.</text>
+  <text id="InstallFailed">Instalación cancelada o fallida. Compruebe los permisos y el gestor de paquetes.</text>
+  <text id="UpdateBlocked">Compruebe el control de los ventiladores por el BIOS y espere a que finalicen las operaciones.</text>
+  <text id="ConfirmUpdate">¿Devolver el control de los ventiladores al BIOS, instalar {0} y reiniciar Dell Control?</text>
+  <text id="ServiceUpdateWarning">Actualización instalada. Reinicie dell-control.service o el sistema para cargar el nuevo servicio.</text>
 </resources>

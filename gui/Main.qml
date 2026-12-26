@@ -675,7 +675,9 @@ ApplicationWindow {
             Qt.quit();
     }
     onClosing: evt => {
-        if (backend.trayAvailable) {
+        if (updateDialog.locked) {
+            evt.accepted = false;
+        } else if (backend.trayAvailable) {
             evt.accepted = false;
             hide();
         } else if (running || unconfirmed || savingCharge) {
@@ -1994,14 +1996,18 @@ ApplicationWindow {
         Btn {
             objectName: "openRelease"
             visible: updates.status.startsWith("v")
-            text: root.words.NewRelease + " " + updates.status
-            suffix: "external"
-            link: true
-            onClicked: Qt.openUrlExternally("https://github.com/liuyishengalan/Neo-Dell-Control/releases/tag/" + updates.status)
+            text: updateDialog.downloading ? updateDialog.info.percent + "%" :
+                  updateDialog.locked ? root.words.InstallingUpdate :
+                  updateDialog.verified ? root.words.InstallUpdate :
+                  root.words.NewRelease + " " + updates.status
+            primary: !!updateDialog.phase
+            link: !primary
+            suffix: primary ? "" : "external"
+            onClicked: primary ? updateDialog.open() : updateDialog.openRelease()
         }
         Btn {
             objectName: "manualCheck"
-            enabled: updates.status !== "checking"
+            enabled: updates.status !== "checking" && !updateDialog.downloading && !updateDialog.locked && !updateDialog.visible
             text: root.words.CheckNow
             onClicked: root.backend.checkRelease(false)
         }
@@ -3295,6 +3301,114 @@ ApplicationWindow {
             target: root
             function onVisibilityChanged() { Qt.callLater(armNotice.present); }
         }
+    }
+    AppDialog {
+        id: updateDialog
+        objectName: "updateDialog"
+        readonly property var info: root.backend.updateInfo || ({})
+        readonly property string phase: info.phase || ""
+        readonly property bool downloading: phase === "downloading"
+        readonly property bool verified: ["ready", "blocked", "installFailed"].includes(phase)
+        readonly property bool locked: phase === "restoring" || phase === "installing"
+        readonly property bool blocked: !root.online || root.unconfirmed || root.backend.busy ||
+                                        root.readingCharge || root.backend.syncing || root.quitting
+        function openRelease() {
+            Qt.openUrlExternally("https://github.com/liuyishengalan/Neo-Dell-Control/releases/tag/" + root.backend.releaseStatus);
+        }
+        title: root.words.NewRelease + "  " + root.backend.releaseStatus
+        modal: true
+        anchors.centerIn: parent
+        width: Math.min(510, root.width - 48)
+        closePolicy: locked ? Popup.NoAutoClose : Popup.CloseOnEscape
+        contentItem: ColumnLayout {
+            spacing: 12
+            Txt {
+                text: (updateDialog.info.name || "") + "   ·   " +
+                      ((updateDialog.info.size || 0) / 1048576).toFixed(1) + " MB"
+                Layout.fillWidth: true
+                wrapMode: Text.WrapAnywhere
+                elide: Text.ElideNone
+            }
+            ProgressBar {
+                visible: updateDialog.downloading
+                Layout.fillWidth: true
+                value: (updateDialog.info.percent || 0) / 100
+            }
+            Hint {
+                visible: updateDialog.verified
+                color: root.green
+                text: root.words.VerifiedUpdate + "  ·  SHA-256"
+            }
+            Hint {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                elide: Text.ElideNone
+                text: root.windows ? root.words.WindowsUpdateHint : root.words.LinuxUpdateHint
+            }
+            Txt {
+                objectName: "updateMessage"
+                Layout.fillWidth: true
+                visible: !!text
+                wrapMode: Text.Wrap
+                elide: Text.ElideNone
+                color: updateDialog.locked ? root.accent : "#dc6435"
+                text: updateDialog.locked ? root.words.InstallingUpdate :
+                      updateDialog.phase === "failed" ? root.words.DownloadFailed :
+                      updateDialog.phase === "invalid" ? root.words.InvalidUpdate :
+                      updateDialog.phase === "installFailed" ? root.words.InstallFailed :
+                      updateDialog.verified && (updateDialog.blocked || updateDialog.phase === "blocked") ?
+                          root.words.UpdateBlocked : ""
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Btn {
+                    text: "GitHub"
+                    suffix: "external"
+                    link: true
+                    onClicked: updateDialog.openRelease()
+                }
+                Space {}
+                Btn {
+                    enabled: !updateDialog.locked
+                    text: updateDialog.downloading ? root.words.Cancel : root.words.Close
+                    onClicked: {
+                        if (updateDialog.downloading)
+                            root.backend.cancelDownload();
+                        updateDialog.close();
+                    }
+                }
+                Btn {
+                    objectName: "updateAction"
+                    primary: true
+                    enabled: !!updateDialog.phase && !updateDialog.downloading && !updateDialog.locked &&
+                             (!updateDialog.verified || !updateDialog.blocked)
+                    text: updateDialog.downloading ? updateDialog.info.percent + "%" :
+                          updateDialog.verified || updateDialog.locked ? root.words.InstallUpdate : root.words.DownloadUpdate
+                    onClicked: {
+                        if (updateDialog.verified)
+                            confirmUpdate.open();
+                        else
+                            root.backend.downloadUpdate();
+                    }
+                }
+            }
+        }
+    }
+    AppDialog {
+        id: confirmUpdate
+        objectName: "confirmUpdate"
+        anchors.centerIn: parent
+        modal: true
+        width: Math.min(430, root.width - 48)
+        title: root.words.InstallUpdate
+        acceptLabel: root.words.InstallUpdate
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        contentItem: Txt {
+            text: root.words.ConfirmUpdate.replace("{0}", root.backend.releaseStatus)
+            wrapMode: Text.Wrap
+            elide: Text.ElideNone
+        }
+        onAccepted: if (updateDialog.verified && !updateDialog.blocked) root.backend.installUpdate()
     }
     AppDialog {
         id: startupDialog

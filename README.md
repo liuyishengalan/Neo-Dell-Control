@@ -33,22 +33,22 @@ Select a screenshot to view it at full size.
 
 ## Getting started
 
-Choose your platform under [Releases](https://github.com/liuyishengalan/Neo-Dell-Control/releases). See [what changed in v1.2.0](docs/releases/v1.2.0.md). The following names illustrate version 1.2.0, packaging revision 1.
+Choose your platform under [Releases](https://github.com/liuyishengalan/Neo-Dell-Control/releases). See [what changed in v1.3.0](docs/releases/v1.3.0.md). The following names illustrate version 1.3.0, packaging revision 1.
 
 **ARM64 beta** is available as a [Windows cross-build](windows/README.md#arm64-beta) or a [native Linux build](linux/README.md#arm64-beta). The desktop displays a beta notice once per launch when the window first appears. Firmware support varies by model. On XPS 16 DX16263 BIOS 1.4.1, offline analysis found no nominal fan table and no forwarding of target RPM values. Expect monitoring only on this firmware. Physical ARM hardware has not been verified.
 
 | Platform | Desktop download |
 | --- | --- |
-| Windows x64 | `dell-control-1.2.0-1-windows-x86_64.msi` or `dell-control-1.2.0-1-windows-x86_64.zip` |
-| Windows ARM64 (beta) | `dell-control-1.2.0-1-windows-aarch64.msi` or `dell-control-1.2.0-1-windows-aarch64.zip` |
-| Arch Linux | `dell-control-1.2.0-1-x86_64.pkg.tar.zst` |
-| Arch Linux ARM64 (beta) | `dell-control-1.2.0-1-aarch64.pkg.tar.zst` |
-| Debian 13 | `dell-control_1.2.0-1.deb13_amd64.deb` |
-| Debian 13 ARM64 (beta) | `dell-control_1.2.0-1.deb13_arm64.deb` |
-| Ubuntu 26.04 | `dell-control_1.2.0-1.ubuntu26.04_amd64.deb` |
-| Ubuntu 26.04 ARM64 (beta) | `dell-control_1.2.0-1.ubuntu26.04_arm64.deb` |
-| Fedora 44 | `dell-control-1.2.0-1.fc44.x86_64.rpm` |
-| Fedora 44 ARM64 (beta) | `dell-control-1.2.0-1.fc44.aarch64.rpm` |
+| Windows x64 | `dell-control-1.3.0-1-windows-x86_64.msi` or `dell-control-1.3.0-1-windows-x86_64.zip` |
+| Windows ARM64 (beta) | `dell-control-1.3.0-1-windows-aarch64.msi` or `dell-control-1.3.0-1-windows-aarch64.zip` |
+| Arch Linux | `dell-control-1.3.0-1-x86_64.pkg.tar.zst` |
+| Arch Linux ARM64 (beta) | `dell-control-1.3.0-1-aarch64.pkg.tar.zst` |
+| Debian 13 | `dell-control_1.3.0-1.deb13_amd64.deb` |
+| Debian 13 ARM64 (beta) | `dell-control_1.3.0-1.deb13_arm64.deb` |
+| Ubuntu 26.04 | `dell-control_1.3.0-1.ubuntu26.04_amd64.deb` |
+| Ubuntu 26.04 ARM64 (beta) | `dell-control_1.3.0-1.ubuntu26.04_arm64.deb` |
+| Fedora 44 | `dell-control-1.3.0-1.fc44.x86_64.rpm` |
+| Fedora 44 ARM64 (beta) | `dell-control-1.3.0-1.fc44.aarch64.rpm` |
 
 On Linux, install the desktop package for monitoring. Manual fan control also requires the matching `dell-control-dkms` package or a compatible module already loaded. [Linux installation and service setup](linux/README.md#install-release-packages). Each release includes `SHA256SUMS.txt` for verifying the downloads.
 
@@ -82,9 +82,18 @@ The target command (`0x01A3 / BH=0x83`) changes fan speed, so startup never uses
 
 If a command is rejected, Dell Control ends the session and attempts to return control to the BIOS. Open **Fan control → Diagnostics** to inspect the result or save a report. Reports exclude the Service Tag.
 
-## Device information and privacy
+## Desktop updates
 
-By default the desktop app checks the latest public GitHub Release daily. The request includes no Service Tag, profile or sensor data. In **Device & support → About Dell Control**, select **Check for updates** at any time. Clear **Check for updates daily** to disable scheduled checks. New versions open on GitHub for manual download. Release builds use the Git tag (for example, `v1.2.0`) as the app version.
+Open **Device & support → About Dell Control → Check for updates**. Daily checks are optional and only notify you. The request includes no Service Tag, profile or sensor data. Release builds use the Git tag (for example, `v1.3.0`) as the app version.
+
+Select the new version and choose **Download**. Dell Control checks the file size and SHA-256 against the GitHub Release metadata. This checks file integrity and relies on the GitHub release account. If no matching package with a digest is available, the version link opens GitHub. Versions through v1.2.0 require a manual upgrade to get this feature.
+
+Choose **Install** and confirm to end any active fan session. Installation requires a connected fan service or Windows bridge and confirmed BIOS control. After an upgrade the desktop restarts without resuming the previous manual fan session.
+
+- **Windows** uses the MSI for the current app architecture. A portable copy stays in place. Use the new Start menu entry and reconfigure launch at sign-in if it still points to the portable copy. For a portable-only update, download the ZIP from GitHub instead.
+- **Linux** uses `pkexec` and the system package manager on supported Debian, Ubuntu, Fedora and Arch systems. Approve the system prompt to install the desktop package. The app also requests a restart of the running fan service. Update the optional DKMS driver separately.
+
+## Device information and privacy
 
 Dell Control hides the last four characters of the Service Tag by default. Click the tag to reveal it. The copy button copies the complete value.
 

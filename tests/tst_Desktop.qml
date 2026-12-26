@@ -19,6 +19,10 @@ TestCase {
         property bool webView2: true
         property bool trayAvailable: true
         property string releaseStatus: ""
+        property var updateInfo: ({})
+        function downloadUpdate() { requests.push("download"); }
+        function cancelDownload() { requests.push("cancel"); }
+        function installUpdate() { requests.push("install"); }
         property var charge: ({})
         property string chargeOperation: ""
         signal quickPlan(string name)
@@ -68,6 +72,7 @@ TestCase {
     }
     function init() {
         mock.releaseStatus = "";
+        mock.updateInfo = {};
         mock.charge = {};
         mock.chargeOperation = "";
         mock.requests = [];
@@ -247,6 +252,46 @@ TestCase {
         periodic.triggered();
         compare(mock.requests, [false, true]);
         win.hide();
+    }
+    function test_installUpdate() {
+        win.page = 4;
+        win.show();
+        mock.releaseStatus = "v2.0.0";
+        function phase(value) {
+            mock.updateInfo = {phase:value, name:"package.msi", size:1234, percent:50};
+        }
+        phase("available");
+        const link = findChild(win, "openRelease");
+        const box = findChild(win, "updateDialog");
+        const confirm = findChild(win, "confirmUpdate");
+        const action = findChild(win, "updateAction");
+        verify(waitForRendering(link));
+        mouseClick(link);
+        tryVerify(() => box.opened);
+        mouseClick(action);
+        compare(mock.requests, ["download"]);
+        phase("downloading");
+        verify(!action.enabled);
+        phase("invalid");
+        compare(action.text, "DownloadUpdate");
+        phase("ready");
+        compare(action.text, "InstallUpdate");
+        compare(mock.requests, ["download"]);
+        mock.session = {active:false, restore_failed:true};
+        verify(!action.enabled);
+        mock.session = {active:true, version:4};
+        verify(action.enabled);
+        mouseClick(action);
+        tryVerify(() => confirm.opened);
+        confirm.reject();
+        tryVerify(() => !confirm.visible);
+        compare(mock.requests, ["download"]);
+        mouseClick(action);
+        tryVerify(() => confirm.opened);
+        confirm.accept();
+        compare(mock.requests, ["download", "install"]);
+        phase("installing");
+        verify(!action.enabled);
     }
     function test_setupCommands() {
         const online = {active: false, version: 4};
