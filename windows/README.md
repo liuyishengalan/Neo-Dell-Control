@@ -22,10 +22,29 @@ Building an MSI requires a .NET 8 or 10 runtime on the build machine and the tar
 
 ```powershell
 .\windows\build.ps1 -QtDir C:\Qt\6.10.2\msvc2022_64 -Installer
-.\windows\installer.ps1 -Archive .\build\windows\dell-control-1.3.0-1-windows-x86_64.zip
+.\windows\installer.ps1 -Archive .\build\windows\dell-control-1.3.1-1-windows-x86_64.zip
 ```
 
-The `.msi` is saved alongside the ZIP. The setup wizard is in English. App language selection is unchanged. To build the experimental EXE instead, pass `-ISCC` with the path to the Inno Setup 6.7.4 compiler. The Windows packages are unsigned.
+The `.msi` is saved alongside the ZIP. The setup wizard is in English. App language selection is unchanged. To build the experimental EXE instead, pass `-ISCC` with the path to the Inno Setup 6.7.4 compiler.
+
+## Update packages and signing
+
+The default build is **unsigned**. About, download verification and the final confirmation identify unsigned builds. SHA-256 protects file integrity relative to the release metadata. An unsigned package provides no verified publisher identity.
+
+A ZIP contains `DellControl.portable`, a SHA-256 manifest of the managed files. MSI packaging replaces it with `DellControl.msi-install`. Missing or conflicting markers disable automatic package selection. During portable upgrades the helper backs up tracked files, verifies replacements and checks that the new launcher stays open. If it cannot finish recovery, keep the backup directory shown in the error dialog. An MSI upgrade schedules removal of the previous product inside the Windows Installer transaction. Recovery is best effort and cannot guarantee recovery after a power loss or an interrupted installer.
+
+To opt in to Authenticode signing, make a trusted code signing certificate and its private key available to the build account in `Cert:\CurrentUser\My`. Install the Windows SDK signing tools. Configure the certificate's 40-digit thumbprint and your provider's RFC 3161 timestamp URL in the build environment.
+
+```powershell
+.\windows\build.ps1 -QtDir C:\Qt\6.10.2\msvc2022_64 -Installer `
+    -SigningThumbprint $env:DELL_SIGNING_THUMBPRINT -TimestampUrl $env:DELL_TIMESTAMP_URL
+```
+
+The build signs the desktop, bridge and Dell Support helper, signs a SHA-256 catalog covering the portable manifest, then signs the MSI. A configured signing error stops packaging. Signed builds pin the certificate thumbprint when verifying future packages. Plan a manual upgrade for certificate rotation. An unsigned client can accept an explicitly labeled unsigned package or show the verified publisher of a signed one. Invalid signatures, mixed identities and modified catalog contents stop the update.
+
+Tag builds can read the repository variables `DELL_SIGNING_THUMBPRINT` and `DELL_TIMESTAMP_URL`. Leave both unset for unsigned builds. A signing runner must have access to the certificate and signing provider before enabling them. The workflow does not import private keys. Never put private keys or certificate passwords in the repository or its variables.
+
+Run `tests/windows-packages.ps1` with `-Archive` and the x64 `-Verifier` path to check a ZIP and its sibling MSI. Add `-Simulate` for a full portable rollback test. It works only on temporary copies and substitutes a launcher for the actual app.
 
 ## ARM64 beta
 

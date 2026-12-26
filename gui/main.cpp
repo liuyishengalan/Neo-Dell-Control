@@ -275,10 +275,13 @@ class Backend final : public QObject {
   Q_PROPERTY(QVariantMap updateInfo READ updateInfo NOTIFY releaseChanged)
   QNetworkAccessManager releaseNetwork;
   Updates::Updater updater{&releaseNetwork};
-  QString handoff;
+  QString handoff, releaseNotes;
+  QString skippedTag = QSettings().value("updates/skipped").toString();
   bool handoffFailed = false;
   QVariantMap updateInfo() const {
     auto info = updater.info();
+    info["notes"] = releaseNotes;
+    info["skipped"] = !skippedTag.isEmpty() && skippedTag == releaseStatus;
     if (!handoff.isEmpty())
       info["phase"] = "restoring";
     else if (handoffFailed && updater.ready())
@@ -289,7 +292,7 @@ class Backend final : public QObject {
     handoff.clear();
     handoffFailed = !safe;
     if (safe)
-      updater.install();
+      updater.install(strings);
     emit releaseChanged();
     emit updated();
   }
@@ -614,6 +617,23 @@ public:
       tray.showMessage("Dell Control", text, QSystemTrayIcon::Information);
   }
   Q_INVOKABLE void downloadUpdate() { updater.download(); }
+  Q_INVOKABLE void skipRelease(bool skip) {
+    if (!Updates::validTag(releaseStatus) || updater.locked() || updater.downloading() ||
+        updater.verifying() || !handoff.isEmpty())
+      return;
+    skippedTag = skip ? releaseStatus : QString();
+    QSettings settings;
+    if (skip) {
+      settings.setValue("updates/skipped", skippedTag);
+      handoffFailed = false;
+      updater.discard();
+    } else {
+      settings.remove("updates/skipped");
+      if (settings.value("updates/notified") == releaseStatus)
+        settings.remove("updates/notified");
+    }
+    emit releaseChanged();
+  }
   Q_INVOKABLE void cancelDownload() { updater.cancel(); }
   Q_INVOKABLE void installUpdate() {
     if (!updater.ready() || !handoff.isEmpty())
@@ -628,7 +648,7 @@ public:
       request(handoff);
   }
   Q_INVOKABLE void checkRelease(bool automatic) {
-    if (releaseStatus == "checking" || updater.downloading() || updater.locked() ||
+    if (releaseStatus == "checking" || updater.downloading() || updater.locked() || updater.verifying() ||
         !handoff.isEmpty() || (automatic && updater.ready()) ||
         QCoreApplication::arguments().contains("--smoke-test"))
       return;
@@ -637,6 +657,7 @@ public:
     if (automatic && now >= last && now - last < 86400)
       return;
     releaseStatus = "checking";
+    releaseNotes.clear();
     handoffFailed = false;
     updater.offer({});
     QNetworkRequest req(QUrl("https://api.github.com/repos/liuyishengalan/Neo-Dell-Control/releases/latest"));
@@ -653,9 +674,14 @@ public:
           !obj.value("prerelease").toBool(true) && !obj.value("draft").toBool(true)) {
         const bool newer = QVersionNumber::fromString(tag.mid(1)) > QVersionNumber::fromString(current.mid(1));
         releaseStatus = newer ? tag : "current";
-        if (newer) {
+        if (newer && automatic && tag == skippedTag) {
+          releaseStatus.clear();
+        } else if (newer) {
+          releaseNotes = Updates::notes(obj.value("body").toString());
 #ifdef Q_OS_WIN
-          const QString target = "windows";
+          const QDir folder(QCoreApplication::applicationDirPath());
+          const auto target = Updates::windowsTarget(folder.exists("DellControl.portable"),
+                                                     folder.exists("DellControl.msi-install"));
 #else
           const QString target = readings.value("linux_setup").toMap().value("target").toString();
 #endif
@@ -663,7 +689,7 @@ public:
         }
         QSettings settings;
         settings.setValue("updates/last", now);
-        if (automatic && newer && settings.value("updates/notified") != tag) {
+        if (automatic && newer && Updates::shouldNotify(tag, skippedTag, settings.value("updates/notified").toString())) {
           notifyInfo(strings["NewRelease"].toString() + " " + tag);
           settings.setValue("updates/notified", tag);
         }
@@ -923,7 +949,7 @@ public:
   Backend() {
     connect(&updater, &Updates::Updater::changed, this, [this] {
       emit releaseChanged();
-      if (updater.locked() || updater.ready())
+      if (!updater.downloading())
         emit updated();
     });
 #ifdef Q_OS_LINUX

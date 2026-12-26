@@ -1,6 +1,11 @@
 # Compile only the contents of a trusted portable archive, never a live installation.
-param([Parameter(Mandatory=$true)][string]$Archive, [string]$ISCC)
+param([Parameter(Mandatory=$true)][string]$Archive, [string]$ISCC,
+      [string]$SigningThumbprint = $env:DELL_SIGNING_THUMBPRINT,
+      [string]$TimestampUrl = $env:DELL_TIMESTAMP_URL)
 $ErrorActionPreference = 'Stop'
+. "$PSScriptRoot\sign.ps1"
+. "$PSScriptRoot\portable.ps1"
+$signTool = Get-DellSigningTool $SigningThumbprint $TimestampUrl
 $zip = Get-Item -LiteralPath $Archive
 if ($zip.Name -notmatch '^dell-control-(\d+\.\d+\.\d+)-([1-9]\d*)-windows-(x86_64|aarch64)\.zip$') {
     throw "Unexpected portable archive name: $($zip.Name)"
@@ -8,10 +13,25 @@ if ($zip.Name -notmatch '^dell-control-(\d+\.\d+\.\d+)-([1-9]\d*)-windows-(x86_6
 $version, $revision, $cpu = $Matches[1], $Matches[2], $Matches[3]
 $work = Join-Path $zip.DirectoryName ('setup-' + [guid]::NewGuid().ToString('N'))
 $payload = Join-Path $work 'app'
-Add-Type -AssemblyName System.IO.Compression.FileSystem
 New-Item -ItemType Directory -Path $work | Out-Null
 try {
-    [IO.Compression.ZipFile]::ExtractToDirectory($zip.FullName, $payload)
+    $null = Expand-DellPortable $zip.FullName $payload
+    if ($signTool) {
+        foreach ($file in 'Dell Control.exe','DellControlBridge.exe','Support\DellSupportView.exe','DellControl.cat') {
+            $sig = Get-AuthenticodeSignature -LiteralPath "$payload\$file"
+            if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Thumbprint -ne $SigningThumbprint) {
+                throw "Unexpected or missing signature on $file"
+            }
+        }
+        if ((Test-FileCatalog -Path "$payload\DellControl.portable" -CatalogFilePath "$payload\DellControl.cat") -ne 'Valid') {
+            throw 'Unexpected portable file catalog.'
+        }
+    } elseif (Test-Path -LiteralPath "$payload\DellControl.cat") {
+        throw 'A signed ZIP requires a matching installer signing identity.'
+    }
+    [IO.File]::Delete("$payload\DellControl.portable")
+    [IO.File]::Delete("$payload\DellControl.cat")
+    if (!$ISCC) { [IO.File]::WriteAllText("$payload\DellControl.msi-install", $version) }
     foreach ($file in 'Dell Control.exe','DellControlBridge.exe','Support\DellSupportView.exe',
              'Support\WebView2Loader.dll','Qt6Quick.dll','platforms\qwindows.dll','qml\QtQuick\Controls\Basic\qmldir',
              'LICENSE','msvcp140.dll','vcruntime140.dll') {
@@ -51,6 +71,7 @@ try {
         $output = Join-Path $zip.DirectoryName ($zip.BaseName + ".msi")
         & "$PSScriptRoot\msi.ps1" -Payload $payload -Work $work -Cpu $cpu -Version $version -OutputPath $output
     }
+    if ($signTool) { Set-DellSignature $signTool $SigningThumbprint $TimestampUrl $output }
     if ($env:GITHUB_OUTPUT) { "installer=$output" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append }
     Write-Host "Installer saved to $output"
 } finally {

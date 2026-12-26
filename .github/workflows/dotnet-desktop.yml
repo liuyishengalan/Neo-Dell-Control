@@ -18,6 +18,9 @@ jobs:
     env:
       QT_VERSION: '6.10.2'
       QT_QUICK_CONTROLS_STYLE: Basic
+      # Only tag builds can opt in. The runner must already have access to the signing identity.
+      DELL_SIGNING_THUMBPRINT: ${{ github.ref_type == 'tag' && vars.DELL_SIGNING_THUMBPRINT || '' }}
+      DELL_TIMESTAMP_URL: ${{ github.ref_type == 'tag' && vars.DELL_TIMESTAMP_URL || '' }}
     defaults:
       run:
         shell: pwsh
@@ -39,6 +42,13 @@ jobs:
           $hostKit = "$kits\msvc2022_64"
           ./windows/build.ps1 -QtDir $hostKit -Test -Installer
           ./windows/build.ps1 -Architecture ARM64 -QtDir "$kits\msvc2022_arm64" -QtHostDir $hostKit -Installer
+      - name: Test embedded Windows verifier and portable rollback
+        run: |
+          $env:PATH = "$env:RUNNER_TEMP\Qt\$env:QT_VERSION\msvc2022_64\bin;$env:PATH"
+          foreach ($dir in 'build/windows','build/windows-arm64') {
+            $name = (Get-Content -LiteralPath "$dir/windows-archive.txt" -Raw).Trim()
+            ./tests/windows-packages.ps1 -Archive "$dir/$name" -Verifier ./build/windows/Release/update-test.exe -Simulate:($dir -eq 'build/windows')
+          }
       - name: Verify and stage Windows packages
         run: ./.github/scripts/stage-windows.ps1
       - uses: actions/upload-artifact@v7

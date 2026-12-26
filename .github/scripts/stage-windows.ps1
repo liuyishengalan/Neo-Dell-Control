@@ -27,6 +27,28 @@ foreach ($cpu in 'x86_64', 'aarch64') {
     if ($productVersion -ne $version -or $db.SummaryInformation(0).Property(7).Split(';')[0] -ne $platform) {
         throw "MSI product version or platform mismatch: $msi"
     }
+    $sequence = @{}
+    foreach ($action in 'InstallInitialize', 'RemoveExistingProducts', 'InstallFiles', 'InstallFinalize') {
+        $view = $db.OpenView("SELECT Sequence FROM InstallExecuteSequence WHERE Action='$action'")
+        $view.Execute()
+        $sequence[$action] = $view.Fetch().IntegerData(1)
+        $view.Close()
+    }
+    if ($sequence.InstallInitialize -ge $sequence.RemoveExistingProducts -or
+        $sequence.RemoveExistingProducts -ge $sequence.InstallFiles -or
+        $sequence.InstallFiles -ge $sequence.InstallFinalize) {
+        throw "Previous installation is outside the rollback transaction: $msi"
+    }
+    $view = $db.OpenView("SELECT FileName FROM File")
+    $view.Execute()
+    $markers = while ($entry = $view.Fetch()) {
+        $name = $entry.StringData(1).Split('|')[-1]
+        if ($name -in 'DellControl.portable','DellControl.cat','DellControl.msi-install') { $name }
+    }
+    $view.Close()
+    if (@($markers).Count -ne 1 -or $markers -ne 'DellControl.msi-install') {
+        throw "Unexpected MSI update markers: $msi"
+    }
     foreach ($name in $zip, $msi) {
         Copy-Item -LiteralPath "$dir/$name" -Destination dist
         $hash = (Get-FileHash -LiteralPath "dist/$name" -Algorithm SHA256).Hash.ToLowerInvariant()

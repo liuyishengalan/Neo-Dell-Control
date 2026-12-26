@@ -1,8 +1,13 @@
 param([string]$QtDir, [switch]$Test,
       [ValidateSet('x64','ARM64')][string]$Architecture = 'x64',
       [string]$QtHostDir, [string]$RedistDir = $env:VCToolsRedistDir,
-      [switch]$Ninja, [switch]$Installer, [string]$ISCC)
+      [switch]$Ninja, [switch]$Installer, [string]$ISCC,
+      [string]$SigningThumbprint = $env:DELL_SIGNING_THUMBPRINT,
+      [string]$TimestampUrl = $env:DELL_TIMESTAMP_URL)
 $ErrorActionPreference = 'Stop'
+. "$PSScriptRoot\sign.ps1"
+. "$PSScriptRoot\portable.ps1"
+$signTool = Get-DellSigningTool $SigningThumbprint $TimestampUrl
 $root = Split-Path $PSScriptRoot
 if (!$QtDir) { $QtDir = Split-Path (Split-Path (Get-Command windeployqt.exe).Source) }
 $arm = $Architecture -eq 'ARM64'
@@ -16,6 +21,7 @@ $build = "$root\build\windows"
 if ($arm) { $build += '-arm64' }
 $stage = Join-Path $build 'portable'
 $config = @("-DCMAKE_PREFIX_PATH=$QtDir", '-DCMAKE_TRY_COMPILE_CONFIGURATION=Release')
+$config += "-DDELL_SIGNING_THUMBPRINT=$SigningThumbprint"
 if ($Ninja) {
     $config += @('-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release', "-DCMAKE_RUNTIME_OUTPUT_DIRECTORY=$build/Release")
 } else {
@@ -104,9 +110,22 @@ if ($name -notmatch "^dell-control-[0-9]+[.][0-9]+[.][0-9]+-[0-9]+-windows-$cpu[
     throw "Unexpected archive name: $name"
 }
 $archive = Join-Path $build $name
+if ($signTool) {
+    foreach ($file in 'Dell Control.exe','DellControlBridge.exe','Support\DellSupportView.exe') {
+        Set-DellSignature $signTool $SigningThumbprint $TimestampUrl "$stage\$file"
+    }
+}
+Write-DellManifest $stage
+if ($signTool) {
+    New-FileCatalog -Path "$stage\DellControl.portable" -CatalogFilePath "$stage\DellControl.cat" -CatalogVersion 2 | Out-Null
+    Set-DellSignature $signTool $SigningThumbprint $TimestampUrl "$stage\DellControl.cat"
+    if ((Test-FileCatalog -Path "$stage\DellControl.portable" -CatalogFilePath "$stage\DellControl.cat") -ne 'Valid') {
+        throw 'Invalid portable file catalog.'
+    }
+}
 Compress-Archive -Path "$stage\*" -DestinationPath $archive -Force
 if ($env:GITHUB_OUTPUT) { "archive=$archive" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append }
 Write-Host "Portable build saved to $archive"
 if ($Installer) {
-    & "$PSScriptRoot\installer.ps1" -Archive $archive -ISCC $ISCC
+    & "$PSScriptRoot\installer.ps1" -Archive $archive -ISCC $ISCC -SigningThumbprint $SigningThumbprint -TimestampUrl $TimestampUrl
 }

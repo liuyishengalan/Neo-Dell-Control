@@ -23,6 +23,10 @@ TestCase {
         function downloadUpdate() { requests.push("download"); }
         function cancelDownload() { requests.push("cancel"); }
         function installUpdate() { requests.push("install"); }
+        function skipRelease(skip) {
+            requests.push(skip ? "skip" : "resume");
+            updateInfo = Object.assign({}, updateInfo, {skipped: skip});
+        }
         property var charge: ({})
         property string chargeOperation: ""
         signal quickPlan(string name)
@@ -253,6 +257,42 @@ TestCase {
         compare(mock.requests, [false, true]);
         win.hide();
     }
+    function test_releaseDetails() {
+        win.page = 4;
+        win.show();
+        mock.releaseStatus = "v2.0.0";
+        const notes = "<b>Details</b>\n" + "Release note\n".repeat(125);
+        mock.updateInfo = {notes: notes};
+        const link = findChild(win, "openRelease");
+        const dialog = findChild(win, "updateDialog");
+        const skip = findChild(win, "skipRelease");
+        const label = findChild(win, "releaseNotes");
+        verify(waitForRendering(link));
+        mouseClick(link);
+        tryVerify(() => dialog.opened);
+        compare(label.textFormat, Text.PlainText);
+        compare(label.text, notes);
+        verify(dialog.height < win.height);
+        const view = findChild(win, "notesView");
+        verify(view.contentHeight > view.height);
+        view.forceActiveFocus();
+        keyClick(Qt.Key_PageDown);
+        verify(view.contentY > 0);
+        keyClick(Qt.Key_Home);
+        compare(view.contentY, 0);
+        verify(!findChild(win, "updateAction").visible);
+        mouseClick(skip);
+        tryVerify(() => !dialog.visible);
+        compare(mock.requests, ["skip"]);
+        verify(link.text.includes("ReleaseSkipped"));
+        mouseClick(link);
+        tryVerify(() => dialog.opened);
+        compare(skip.text, "UndoSkip");
+        mouseClick(skip);
+        compare(mock.requests, ["skip", "resume"]);
+        compare(skip.text, "SkipRelease");
+        dialog.close();
+    }
     function test_installUpdate() {
         win.page = 4;
         win.show();
@@ -274,7 +314,12 @@ TestCase {
         verify(!action.enabled);
         phase("invalid");
         compare(action.text, "DownloadUpdate");
-        phase("ready");
+        phase("verifying");
+        verify(!action.enabled && !findChild(win, "skipRelease").enabled);
+        phase("signatureFailed");
+        compare(findChild(win, "updateMessage").text, "SignatureFailed");
+        mock.updateInfo = {phase:"ready", signature:"unsigned", portable:true, name:"test.zip"};
+        compare(findChild(win, "updateSignature").text, "UnsignedUpdate");
         compare(action.text, "InstallUpdate");
         compare(mock.requests, ["download"]);
         mock.session = {active:false, restore_failed:true};
@@ -288,10 +333,22 @@ TestCase {
         compare(mock.requests, ["download"]);
         mouseClick(action);
         tryVerify(() => confirm.opened);
-        confirm.accept();
+        const install = findChild(win, "confirmInstall");
+        mock.session = {active:false, restore_failed:true};
+        verify(!install.enabled);
+        mock.session = {active:true, version:4};
+        verify(install.enabled);
+        mouseClick(install);
         compare(mock.requests, ["download", "install"]);
         phase("installing");
         verify(!action.enabled);
+        phase("recovering");
+        verify(!action.enabled);
+        compare(findChild(win, "updateMessage").text, "RecoveringUpdate");
+        phase("rolledBack");
+        compare(findChild(win, "updateMessage").text, "RolledBack");
+        phase("rollbackFailed");
+        verify(!action.visible);
     }
     function test_setupCommands() {
         const online = {active: false, version: 4};

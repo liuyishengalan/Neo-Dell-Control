@@ -82,6 +82,7 @@ ApplicationWindow {
     property color accent: dark ? "#77baff" : "#0762c5"
     property color violet: dark ? "#bfabff" : "#7051c5"
     property color green: dark ? "#4edac3" : "#007a69"
+    readonly property color updateWarning: dark ? "#ffad75" : "#a84210"
     property color soft: dark ? "#203c5f" : "#dcebff"
     color: "transparent"
     background: Rectangle {
@@ -427,14 +428,14 @@ ApplicationWindow {
         objectName: "startupUpdateTimer"
         running: saved.checkUpdates
         interval: 15000
-        onTriggered: backend.checkRelease(true)
+        onTriggered: if (!updateDialog.visible) backend.checkRelease(true)
     }
     Timer {
         objectName: "periodicUpdateTimer"
         running: saved.checkUpdates
         interval: 3600000
         repeat: true
-        onTriggered: backend.checkRelease(true)
+        onTriggered: if (!updateDialog.visible) backend.checkRelease(true)
     }
     readonly property var charging: backend.charge || ({})
     readonly property bool savingCharge: backend.chargeOperation === "writing"
@@ -661,7 +662,7 @@ ApplicationWindow {
         confirm.open();
     }
     function exitApp() {
-        if (backend.busy)
+        if (backend.busy || updateDialog.verifying)
             return;
         if (unconfirmed) {
             root.show();
@@ -675,7 +676,7 @@ ApplicationWindow {
             Qt.quit();
     }
     onClosing: evt => {
-        if (updateDialog.locked) {
+        if (updateDialog.locked || updateDialog.verifying) {
             evt.accepted = false;
         } else if (backend.trayAvailable) {
             evt.accepted = false;
@@ -1988,7 +1989,7 @@ ApplicationWindow {
             objectName: "updateStatus"
             Layout.fillWidth: true
             horizontalAlignment: Text.AlignRight
-            color: updates.status === "failed" ? "#dc6435" : root.muted
+            color: updates.status === "failed" ? root.updateWarning : root.muted
             text: updates.status === "checking" ? root.words.CheckingUpdates :
                   updates.status === "current" ? root.words.CurrentVersion :
                   updates.status === "failed" ? root.words.UpdateFailed : ""
@@ -1997,17 +1998,18 @@ ApplicationWindow {
             objectName: "openRelease"
             visible: updates.status.startsWith("v")
             text: updateDialog.downloading ? updateDialog.info.percent + "%" :
+                  updateDialog.verifying ? root.words.VerifyingPackage :
                   updateDialog.locked ? root.words.InstallingUpdate :
                   updateDialog.verified ? root.words.InstallUpdate :
+                  updateDialog.info.skipped ? root.words.ReleaseSkipped + " " + updates.status :
                   root.words.NewRelease + " " + updates.status
-            primary: !!updateDialog.phase
+            primary: !updateDialog.info.skipped
             link: !primary
-            suffix: primary ? "" : "external"
-            onClicked: primary ? updateDialog.open() : updateDialog.openRelease()
+            onClicked: updateDialog.open()
         }
         Btn {
             objectName: "manualCheck"
-            enabled: updates.status !== "checking" && !updateDialog.downloading && !updateDialog.locked && !updateDialog.visible
+            enabled: updates.status !== "checking" && !updateDialog.downloading && !updateDialog.verifying && !updateDialog.locked && !updateDialog.visible
             text: root.words.CheckNow
             onClicked: root.backend.checkRelease(false)
         }
@@ -2915,7 +2917,9 @@ ApplicationWindow {
                                 }
                                 Space {}
                                 Hint {
-                                    text: root.platformName + " " + Qt.application.version + "    ·    © 2026 Yisheng Liu"
+                                    text: root.platformName + " " + Qt.application.version +
+                                          (updateDialog.info.unsignedBuild ? "  ·  " + root.words.Unsigned : "") +
+                                          "    ·    © 2026 Yisheng Liu"
                                 }
                             }
                             Rule {}
@@ -3302,48 +3306,163 @@ ApplicationWindow {
             function onVisibilityChanged() { Qt.callLater(armNotice.present); }
         }
     }
-    AppDialog {
+    component UpdatePanel: AppDialog {
+        id: panel
+        modal: true
+        anchors.centerIn: parent
+        padding: 22
+        topPadding: 10
+        spacing: 0
+        background: Rectangle {
+            radius: 18
+            color: root.surface
+            border.color: root.edge
+        }
+        header: Item {
+            implicitHeight: 60
+            RowLayout {
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                anchors.leftMargin: panel.padding
+                anchors.rightMargin: panel.padding
+                spacing: 12
+                Rotor {
+                    implicitWidth: 36
+                    implicitHeight: 36
+                    tint: root.accent
+                    spin: false
+                }
+                Head {
+                    Layout.fillWidth: true
+                    text: panel.title
+                    font.pixelSize: 20
+                }
+            }
+        }
+    }
+    UpdatePanel {
         id: updateDialog
         objectName: "updateDialog"
         readonly property var info: root.backend.updateInfo || ({})
         readonly property string phase: info.phase || ""
         readonly property bool downloading: phase === "downloading"
+        readonly property bool verifying: phase === "verifying"
         readonly property bool verified: ["ready", "blocked", "installFailed"].includes(phase)
-        readonly property bool locked: phase === "restoring" || phase === "installing"
+        readonly property bool locked: phase === "restoring" || phase === "installing" || phase === "recovering"
         readonly property bool blocked: !root.online || root.unconfirmed || root.backend.busy ||
                                         root.readingCharge || root.backend.syncing || root.quitting
         function openRelease() {
             Qt.openUrlExternally("https://github.com/liuyishengalan/Neo-Dell-Control/releases/tag/" + root.backend.releaseStatus);
         }
         title: root.words.NewRelease + "  " + root.backend.releaseStatus
-        modal: true
-        anchors.centerIn: parent
-        width: Math.min(510, root.width - 48)
+        width: Math.min(570, root.width - 48)
+        onAboutToShow: notesView.contentY = 0
         closePolicy: locked ? Popup.NoAutoClose : Popup.CloseOnEscape
         contentItem: ColumnLayout {
-            spacing: 12
-            Txt {
+            spacing: 10
+            RowLayout {
+                Head { text: root.words.ReleaseNotes; font.pixelSize: 15 }
+                Space {}
+                Btn {
+                    objectName: "skipRelease"
+                    link: true
+                    enabled: !updateDialog.locked && !updateDialog.downloading && !updateDialog.verifying
+                    text: updateDialog.info.skipped ? root.words.UndoSkip : root.words.SkipRelease
+                    onClicked: {
+                        const skip = !updateDialog.info.skipped;
+                        root.backend.skipRelease(skip);
+                        if (skip)
+                            updateDialog.close();
+                    }
+                }
+            }
+            Rectangle {
+                color: root.canvasTone
+                radius: 12
+                border.color: notesView.activeFocus ? root.accent : "transparent"
+                Layout.fillWidth: true
+                Layout.preferredHeight: Math.min(Math.max(68, notesText.implicitHeight + 24), Math.min(210, root.height * .27))
+                Flickable {
+                    id: notesView
+                    objectName: "notesView"
+                    activeFocusOnTab: contentHeight > height
+                    Accessible.name: root.words.ReleaseNotes
+                    Accessible.role: Accessible.StaticText
+                    Keys.onPressed: event => {
+                        const end = Math.max(0, contentHeight - height);
+                        let next = contentY;
+                        switch (event.key) {
+                        case Qt.Key_Up: next -= 24; break;
+                        case Qt.Key_Down: next += 24; break;
+                        case Qt.Key_PageUp: next -= height - 24; break;
+                        case Qt.Key_PageDown: next += height - 24; break;
+                        case Qt.Key_Home: next = 0; break;
+                        case Qt.Key_End: next = end; break;
+                        default: return;
+                        }
+                        contentY = Math.max(0, Math.min(next, end));
+                        event.accepted = true;
+                    }
+                    anchors.fill: parent
+                    anchors.margins: 12
+                    clip: true
+                    contentHeight: notesText.implicitHeight
+                    contentWidth: width
+                    boundsBehavior: Flickable.StopAtBounds
+                    ScrollIndicator.vertical: ScrollIndicator { active: notesView.contentHeight > notesView.height }
+                    Txt {
+                        id: notesText
+                        objectName: "releaseNotes"
+                        width: notesView.width - 6
+                        text: updateDialog.info.notes || root.words.NoReleaseNotes
+                        textFormat: Text.PlainText
+                        elide: Text.ElideNone
+                        wrapMode: Text.Wrap
+                        lineHeight: 1.2
+                    }
+                }
+            }
+            Hint {
+                visible: !!updateDialog.info.name
                 text: (updateDialog.info.name || "") + "   ·   " +
-                      ((updateDialog.info.size || 0) / 1048576).toFixed(1) + " MB"
+                      ((updateDialog.info.size || 0) / 1048576).toFixed(1) + " MiB"
                 Layout.fillWidth: true
                 wrapMode: Text.WrapAnywhere
                 elide: Text.ElideNone
             }
             ProgressBar {
-                visible: updateDialog.downloading
+                visible: updateDialog.downloading || updateDialog.verifying
+                indeterminate: updateDialog.verifying
                 Layout.fillWidth: true
                 value: (updateDialog.info.percent || 0) / 100
             }
-            Hint {
+            RowLayout {
                 visible: updateDialog.verified
-                color: root.green
-                text: root.words.VerifiedUpdate + "  ·  SHA-256"
+                spacing: 6
+                Glyph { kind: "check"; tint: root.green; size: 15 }
+                Hint {
+                    color: root.green
+                    text: "SHA-256  ·  " + root.words.VerifiedUpdate
+                }
+            }
+            Hint {
+                objectName: "updateSignature"
+                visible: !!updateDialog.info.signature
+                Layout.fillWidth: true
+                color: updateDialog.info.signature === "signed" ? root.green : root.updateWarning
+                text: updateDialog.info.signature === "signed" ?
+                      root.words.SignedBy.replace("{0}", updateDialog.info.publisher || "") : root.words.UnsignedUpdate
+                wrapMode: Text.Wrap
+                elide: Text.ElideNone
             }
             Hint {
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
                 elide: Text.ElideNone
-                text: root.windows ? root.words.WindowsUpdateHint : root.words.LinuxUpdateHint
+                text: !updateDialog.phase ? root.words.NoPackage :
+                      updateDialog.info.portable ? root.words.PortableUpdateHint :
+                      root.windows ? root.words.WindowsUpdateHint : root.words.LinuxUpdateHint
             }
             Txt {
                 objectName: "updateMessage"
@@ -3351,8 +3470,12 @@ ApplicationWindow {
                 visible: !!text
                 wrapMode: Text.Wrap
                 elide: Text.ElideNone
-                color: updateDialog.locked ? root.accent : "#dc6435"
-                text: updateDialog.locked ? root.words.InstallingUpdate :
+                color: updateDialog.locked ? root.accent : root.updateWarning
+                text: updateDialog.phase === "recovering" ? root.words.RecoveringUpdate :
+                      updateDialog.phase === "rolledBack" ? root.words.RolledBack :
+                      updateDialog.phase === "rollbackFailed" ? root.words.RollbackFailed :
+                      updateDialog.phase === "signatureFailed" ? root.words.SignatureFailed :
+                      updateDialog.locked ? root.words.InstallingUpdate :
                       updateDialog.phase === "failed" ? root.words.DownloadFailed :
                       updateDialog.phase === "invalid" ? root.words.InvalidUpdate :
                       updateDialog.phase === "installFailed" ? root.words.InstallFailed :
@@ -3380,9 +3503,11 @@ ApplicationWindow {
                 Btn {
                     objectName: "updateAction"
                     primary: true
-                    enabled: !!updateDialog.phase && !updateDialog.downloading && !updateDialog.locked &&
+                    visible: !!updateDialog.phase && updateDialog.phase !== "rollbackFailed"
+                    enabled: !updateDialog.downloading && !updateDialog.verifying && !updateDialog.locked &&
                              (!updateDialog.verified || !updateDialog.blocked)
                     text: updateDialog.downloading ? updateDialog.info.percent + "%" :
+                          updateDialog.verifying ? root.words.VerifyingPackage :
                           updateDialog.verified || updateDialog.locked ? root.words.InstallUpdate : root.words.DownloadUpdate
                     onClicked: {
                         if (updateDialog.verified)
@@ -3394,19 +3519,43 @@ ApplicationWindow {
             }
         }
     }
-    AppDialog {
+    UpdatePanel {
         id: confirmUpdate
         objectName: "confirmUpdate"
-        anchors.centerIn: parent
-        modal: true
         width: Math.min(430, root.width - 48)
         title: root.words.InstallUpdate
-        acceptLabel: root.words.InstallUpdate
-        standardButtons: Dialog.Ok | Dialog.Cancel
-        contentItem: Txt {
-            text: root.words.ConfirmUpdate.replace("{0}", root.backend.releaseStatus)
-            wrapMode: Text.Wrap
-            elide: Text.ElideNone
+        contentItem: ColumnLayout {
+            spacing: 14
+            Txt {
+                Layout.fillWidth: true
+                text: root.words.ConfirmUpdate.replace("{0}", root.backend.releaseStatus)
+                wrapMode: Text.Wrap
+                elide: Text.ElideNone
+                lineHeight: 1.2
+            }
+            Hint {
+                visible: updateDialog.info.signature === "unsigned"
+                Layout.fillWidth: true
+                text: root.words.UnsignedUpdate
+                color: root.updateWarning
+                wrapMode: Text.Wrap
+                elide: Text.ElideNone
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Space {}
+                Btn {
+                    text: root.words.Cancel
+                    onClicked: confirmUpdate.reject()
+                }
+                Btn {
+                    primary: true
+                    objectName: "confirmInstall"
+                    text: root.words.InstallUpdate
+                    enabled: updateDialog.verified && !updateDialog.blocked
+                    onClicked: confirmUpdate.accept()
+                }
+            }
         }
         onAccepted: if (updateDialog.verified && !updateDialog.blocked) root.backend.installUpdate()
     }
